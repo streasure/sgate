@@ -15,6 +15,9 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 - UDP 阶段 4 压测工具三件套 + udp-on 配置（`9d6dc7d`）
 - `scripts/e2e_login.ps1` 四进程登录链路冒烟（`17cfe4c`）；依赖方向检查
   `scripts/check-deps.sh`（`740643d`）
+- e2e 增 MySQL/Redis 存储前置（`4dcb499`）：logic 档案持久化后自动建库建表
+  （logic 仓 `sql/`）+ TRUNCATE `user_profile` + FLUSHDB(db 2)，保证
+  `created=true`/`accounts=1` 空档案断言
 - 契约测试钉住 `DefaultPreAuthCommands == protocol.CmdLoginGate`（`5de0c04`）
 
 ### Changed
@@ -23,6 +26,9 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 - `trustedProxies` 与 `KickByIP` 收敛为精确 IP，移除 CIDR（`9a6314c`）
 - 分组契约补 `JoinGroup` 单会话 256 组上限说明（`661f386`，配合 logic `fb07839`）
 - 切维护踢人一次性语义成文：失败不补踢，与封禁周期兜底区分（`967c07c`）
+- logic 存储层落地同步：设计案 §5.5 存储行「再建」改已落地（`d1b992d`）、
+  `docs/logic-guide.md` 字段清单移除 `dispatchWorkers`（`927bf6b`，配合 logic
+  `907f1e3` SDK 破坏性变更）
 
 ### Fixed
 
