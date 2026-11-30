@@ -121,6 +121,15 @@
       `config.UDP`）成套绑定。最小改动路径：→①抽 dataplane 定义的 `Framer` 消费方
       接口（保内联）②建连时绑定 handler ③无连接通道策略化。QUIC/KCP 类另有 gnet
       库硬边界（`Protocol.Start` 绑 gnet 事件模型），需适配桥，单独立项。
+- [ ] **logic 分发协程化（DispatchWorkers 复活）**（**条件触发，不主动排期**）：
+      现状 = 每 flip 流单 recv goroutine 同步串行执行 handler（同会话 FIFO 由拓扑
+      保证、流内天然背压）；原 SDK 死字段 `ServiceConfig.DispatchWorkers/ChSize`
+      已删（logic `907f1e3`，apidiff 破坏性变更已走规则 4）。仅当 ①handler 出现
+      不可控外部 I/O（如 P3 平台验签打外网）**且** ②观测到流内跨会话干扰（慢
+      handler 阻塞同流其他会话）时启动。前置埋点：`/counters` 现无 handler 耗时
+      直方图，评估先加指标拿数据；设计要点 = 按 sessionID 哈希固定 worker 保
+      同会话单写者、`process` 内状态绑定并发化复核、背压改有界队列的满载丢弃
+      策略。零代码缓解优先：调大 `shardCount` 降单流会话密度。
 
 ## 3. 需要外部仓（客户端仓不在本机；条件见 [§0 清单](#0-外部条件与硬件清单各阻塞项共用单一事实源)）
 
