@@ -14,6 +14,8 @@
 #      跑过 apidiff 后需重建 logicserver.exe。
 #   2. 三仓为同级目录布局（sgate/logic/loginserver 并列，设计案 §3.5 约束）。
 #   3. 端口空闲：10001(login HTTP) / 8081(gateway admin) / 48080(gate ws) / 6061(logic pprof)。
+#   4. 本机 MySQL(3306, root/root) 与 Redis(6379) 可达——脚本自动建库建表
+#      （logic 仓 sql/）并 TRUNCATE user_profile + FLUSHDB(db 2) 保证空档案断言。
 #
 # 副作用：启动前 Stop-Process 杀 gateway/logicserver/loginserver/client_logincheck
 # 四个进程（与常驻 e2e 环境共用进程名），结束时再次清理。
@@ -48,6 +50,33 @@ Start-Sleep -Seconds 1
 
 $logicLog = Join-Path $logic "logs\logicserver.log"
 if (Test-Path $logicLog) { Remove-Item $logicLog -Force -ErrorAction SilentlyContinue }
+
+# 存储前置：logic 用户档案已持久化到 MySQL(logicdb.user_profile) + Redis(db 2)，
+# 断言 created=true / accounts=1 要求空档案 → 建库建表（幂等）+ 清档 + 清缓存
+function Find-Tool([string]$name, [string[]]$fallbacks) {
+    $c = Get-Command $name -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    foreach ($f in $fallbacks) { if (Test-Path $f) { return $f } }
+    return $null
+}
+$mysql = Find-Tool "mysql.exe" @("C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe")
+if (-not $mysql) { throw "mysql.exe 未找到（e2e 存储前置）" }
+$myArgs = @('-uroot', '-proot', '-e', 'CREATE DATABASE IF NOT EXISTS logicdb DEFAULT CHARSET utf8mb4')
+& $mysql @myArgs
+if ($LASTEXITCODE -ne 0) { throw "logicdb 建库失败（MySQL 不可用？）" }
+$ddl = Join-Path $logic "sql\create_tables.sql"
+# 文件重定向进 mysql（PowerShell 管道会破坏 SQL 语句结构，勿改回 | 管道）
+cmd /c "`"$mysql`" -uroot -proot --default-character-set=utf8mb4 logicdb < `"$ddl`"" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "user_profile 建表失败" }
+$trunc = @('-uroot', '-proot', '-e', 'TRUNCATE TABLE logicdb.user_profile')
+& $mysql @trunc
+if ($LASTEXITCODE -ne 0) { throw "TRUNCATE user_profile 失败" }
+
+$redisCli = Find-Tool "redis-cli.exe" @("D:\Program Files\Redis\redis-cli.exe")
+if (-not $redisCli) { throw "redis-cli.exe 未找到（e2e 存储前置）" }
+$pong = & $redisCli ping
+if ("$pong" -notmatch "PONG") { throw "Redis 6379 不可达（e2e 存储前置）" }
+& $redisCli -n 2 FLUSHDB | Out-Null
 
 try {
     $p = Start-Process (Join-Path $login "bin\loginserver.exe") -ArgumentList "-conf","config\loginserver.yaml","-logger","config\tlog.yaml" -WorkingDirectory $login -WindowStyle Hidden -PassThru
@@ -90,7 +119,7 @@ try {
     $log = ""
     if (Test-Path $logicLog) { $log = Get-Content $logicLog -Raw }
     Assert-True ($log -match "logic login .*created=true") "logicserver 建号日志 created=true 首登"
-    Assert-True ($log -match "accounts=1") "内存账号仓 accounts=1"
+    Assert-True ($log -match "accounts=1") "档案库 accounts=1"
 
     # 二登同账号：断言不重建（created=false）
     & $cc -loginserver "127.0.0.1:10001" -sgate "127.0.0.1:48080" -server-id "logic1-ws" -config $ccCfg
