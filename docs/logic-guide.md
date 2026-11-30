@@ -90,7 +90,7 @@ func main() {
 | `WithGRPCWindowSize(n)` | grpcWindowSize | `0` = SDK 默认 524288 | gRPC 流控窗口字节（服务端与拨入端同用）；`<=0` 不生效，负值在 logicserver 配置层启动期报错。需与网关侧窗口对称时才调大 |
 | `WithReliability(cfg)` | reliability.* | 见 §7 | 可靠推送参数，零值字段回退默认 |
 
-其他 `ServiceConfig` 字段（`connGroupCount` 默认 4、`dispatchWorkers`、`streamSendChSize`、`advertiseAddr`、etcd 账号密码等）见 logic 仓 `config.go` 注释。
+其他 `ServiceConfig` 字段（`connGroupCount` 默认 4、`streamSendChSize`、`advertiseAddr`、etcd 账号密码等）见 logic 仓 `config.go` 注释。
 
 **etcd 注册**：键 `/services/{belong}/SERVER_TYPE_LOGICSERVER:{zone}/{instanceId}`，地址为 `AdvertiseAddr`（默认取出口 IPv4 + listenPort），lease TTL 10s 自动续期。`ServiceID` 为空则不注册（仅静态 `gateways` 模式可用）。
 
