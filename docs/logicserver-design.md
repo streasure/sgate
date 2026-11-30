@@ -254,10 +254,10 @@ tlog.Init → config.LoadConfig → component.NewContainer
 | `cmd/loginserver/main.go` 组合根 | `cmd/logicserver/main.go` | logicserver 主体走 SDK `Run()`，伴生组件 goroutine 化，不套容器 |
 | `internal/config`（包级 `GetConfig`） | `internal/config`（**显式传参**） | 新仓守 sgate 终态铁律；loginserver 旧式不主动改造（§7.3） |
 | `internal/service` 自带 gRPC server | **SDK 根包 `logic.NewService` 承载**（已有 flip 流/etcd/停机） | 最大差异：logicserver 不自写 gRPC 服务端 |
-| `internal/{dmodel,rmodel}` 存储层 | 业务需要时再建（首版无存储） | 按需 |
+| `internal/{dmodel,rmodel}` 存储层 | **已建**（`dmodel` ugorm 主存 `user_profile` + `rmodel` uredis 缓存，`internal/store` cache-aside 编排实现 `handler.UserStore`；故障回 `LoginCodeStorageError=500`） | 落地：MySQL 主存 + Redis 缓存替换内存 userStore |
 | `internal/httphandler` + `pkg/dto` | `internal/handler`（cmd 分发）+ `internal/metrics` | logicserver 无对外 HTTP 业务面，只有指标 |
 | `config/` 4 件套 | 同款 4 件套 | 一致 |
-| `scripts/` `docs/` `sql/` `tools/` | `scripts/` `docs/`（`sql`/`tools` 按需） | 首版从简 |
+| `scripts/` `docs/` `sql/` `tools/` | `scripts/` `docs/` `sql/`（`tools` 按需） | `sql/` 建库建表脚本（不 AutoMigrate） |
 | 版本 ldflags 注入 | 同款 | 一致 |
 
 ---
