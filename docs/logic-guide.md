@@ -151,6 +151,7 @@ type ProtoHandler func(ctx *logic.Context, req proto.Message) proto.Message
 | `PushToConnection(sessionID, cmd, data) error` | 尽力而为投递（**本地入队即成功**，可能丢） | 位置同步、可自愈消息 |
 | `PushReliable(sessionID, cmd, data) error` | **可靠推送**：会话内单调 SeqId + 未确认窗口 + 超时重传（§7） | 结算、掉落、交易 |
 | `SendToUser(userUUID, cmd, data) int` | 按用户 UUID 查会话后投递，返回 0/1 | 已知 userUUID 的定向推送 |
+| `PushToUser(userUUID, cmd, data) error` | 按用户 UUID 查会话后**可靠推送**；不在线返回错误 | 已知 userUUID 的定向可靠推送（**推荐**：业务身份入口，不接触 sessionID；可靠性内建，区别于 `SendToUser` 尽力语义） |
 | `SendToGroup(groupID, cmd, data) int` | 快照组员后逐个投递，返回成功数 | 小队/房间 |
 | `SendToGroupWithRetry(groupID, cmd, data, maxRetries) (int, []string)` | 组播 + 失败名单 | 需要感知失败方的场景 |
 | `Broadcast(cmd, data) int` | 向所有活跃会话广播（分片并发，先快照再投递） | 全服公告 |
