@@ -140,6 +140,8 @@ type ProtoHandler func(ctx *logic.Context, req proto.Message) proto.Message
 
 > 登录消息是原始 `LoginGateReq` 直通，没有 LoginReq/LoginAck 转换——你直接读 `server_id`/`user_id`，需要回包时用 `respCmd`。
 
+> 前三个系统命令**不可注册**：`RegisterProto` 收到 `CmdHeartbeatReq`/`CmdUserOffline`/`CmdMsgAck` 启动期直接 panic（分发是注册优先，覆盖会静默吃掉心跳/清理/ACK 导致泄漏）。
+
 ---
 
 ## 5. 推送 API
