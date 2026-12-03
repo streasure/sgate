@@ -24,7 +24,6 @@ type ConnectionManager struct {
 	accountMu             sync.Mutex
 	accountConnections    map[string]map[string]struct{}
 	serverUserConnections sync.Map
-	serverConnections     sync.Map
 	groups                sync.Map
 	groupMutex            sync.RWMutex
 	count                 atomic.Int32
@@ -281,9 +280,6 @@ func (cm *ConnectionManager) RemoveConnection(connectionID string) {
 	serverID := conn.GetServerID()
 	userUUID := conn.GetUserUUID()
 	cm.serverUserConnections.Delete(serverUserKey{serverID: serverID, userUUID: userUUID})
-	if serverID != "" {
-		cm.serverConnections.Delete(serverID)
-	}
 	// 扫描所有 group，移除该 serverUser 成员
 	cm.removeMemberFromAllGroups(serverID, userUUID)
 	// 追踪 IP 连接数
@@ -298,7 +294,6 @@ func (cm *ConnectionManager) RemoveConnection(connectionID string) {
 func (cm *ConnectionManager) SetConnectionServerID(connectionID, serverID string) {
 	if conn := cm.GetConnection(connectionID); conn != nil {
 		conn.SetServerID(serverID)
-		cm.serverConnections.Store(serverID, connectionID)
 	}
 }
 
