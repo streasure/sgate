@@ -137,7 +137,7 @@ func (g *Engine) handleUDPDatagram(c gnet.Conn, data []byte) gnet.Action {
 	result := g.pipeline.Process(c, data[4:], message, assoc.connID)
 	protoGw.PutClientMessage(message)
 	if result.Error != nil {
-		_ = sendUDPFrame(c, assoc.publicAddr, protoGw.NewErrorFrame("error", result.Error.Error(), "", ""))
+		_ = sendUDPFrame(c, assoc.publicAddr, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 	}
 	// result.Action 忽略：UDP 无连接可关（applyAsyncResult 的 isUDP 分支同义）
 	return gnet.None

@@ -104,6 +104,10 @@ type Engine struct {
 	messagesDroppedAuth        atomic.Int64 // 认证拦截（缺少 serverID 或 userUUID）
 	messagesDroppedUnsupported atomic.Int64 // 传输不承载（UDP 业务消息）
 
+	// wsDecodeFailures WS 入站解码失败计数（坏包逐条回帧但日志采样，
+	// 防恶意/故障流量以坏帧刷屏 tlog）
+	wsDecodeFailures atomic.Int64
+
 	// WS+UDP 关联通道埋点（docs/udp-ws-design.md §8.4，方案 B 数据驱动触发条件）。
 	udpAssocSweptWSSurviving  atomic.Int64 // 关联空闲淘汰时 WS 会话仍存活（stale 关联缺口签名）
 	udpAssocUnassociatedDrops atomic.Int64 // 已开启 UDP 时未关联源地址丢包（源地址漂移旁证）

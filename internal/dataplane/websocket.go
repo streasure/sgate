@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"fmt"
-	"net"
 	"time"
 
 	protoGw "github.com/streasure/protocol/gateway"
@@ -11,6 +10,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// maxEchoLen 错误帧回显载荷上限（字节）：坏帧回显只够客户端定位，不整段回传。
+const maxEchoLen = 128
+
+// truncateEcho 截断回显载荷到 maxEchoLen 字节（按字节切，可能截断 UTF-8 尾字符，
+// 回显仅供客户端定位坏帧，不做文本展示）。
+func truncateEcho(payload []byte) string {
+	if len(payload) <= maxEchoLen {
+		return string(payload)
+	}
+	return string(payload[:maxEchoLen])
+}
+
 // HandleWSData 处理WebSocket数据帧，解码消息并通过消息管道转发到逻辑层。
 // transport.Runtime 实现：由 transport 帧循环对 Text/Binary 载荷回调（事件循环内）。
 func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error {
@@ -18,11 +29,16 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 
 	message, ok := protoGw.DecodeClientMessage(payload)
 	if !ok {
-		tlog.Error(g.ctx, "WebSocket message unmarshal failed")
-		// 事件循环内同步写错误帧（快速路径：直接从 wsConn 获取 Connection）
+		// 坏包逐条回帧（客户端可自查），日志采样防刷屏：首条 + 每 1000 条
+		n := g.wsDecodeFailures.Add(1)
+		if n == 1 || n%1000 == 0 {
+			tlog.Error(g.ctx, "WebSocket message unmarshal failed count=%d len=%d", n, len(payload))
+		}
+		// 事件循环内同步写错误帧（快速路径：直接从 wsConn 获取 Connection）；
+		// 回显截断，避免大坏帧把载荷整段回传（带宽放大 + 内容外泄）
 		if connID := wsConn.ConnectionID(); connID != "" {
 			if conn := g.connectionManager.GetConnection(connID); conn != nil {
-				_ = conn.SendSync(protoGw.NewErrorFrame("error", "Invalid message format", "invalid message frame", string(payload)))
+				_ = conn.SendSync(protoGw.NewErrorFrame("error", "Invalid message format", "invalid message frame", truncateEcho(payload)))
 			}
 		}
 		return nil
@@ -135,7 +151,7 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 		}
 		// 事件循环内同步写 WS 错误帧（快速路径：直接从 connectionID 获取 Connection）
 		if conn := g.connectionManager.GetConnection(connectionID); conn != nil {
-			_ = conn.SendSync(protoGw.NewErrorFrame("error", result.Error.Error(), "", ""))
+			_ = conn.SendSync(protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		}
 	}
 	return nil
@@ -198,11 +214,12 @@ func (g *Engine) finishWSLoginGate(wsConn *WebSocketConnection, connectionID str
 		// 跨协程异步写（统一写出口，framer 自动封帧）
 		_ = g.sendFrameAsync(connectionID, data)
 	}
-	var fallback net.Addr
+	clientIP := ""
 	if wsConn.Conn != nil {
-		fallback = wsConn.Conn.RemoteAddr()
+		clientIP = g.clientIPFor(connectionID, wsConn.Conn.RemoteAddr())
+	} else {
+		clientIP = g.clientIPFor(connectionID, nil)
 	}
-	clientIP := g.clientIPFor(connectionID, fallback)
 	if !g.validateLoginKey(req.UserId, req.LoginKey, connectionID, clientIP, req.ServerId) {
 		ack(401, "invalid login key")
 		return

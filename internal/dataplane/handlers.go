@@ -91,7 +91,7 @@ func (g *Engine) HandleTCPFrame(c gnet.Conn, connectionID string, data []byte) (
 		if result.ProtoMsg != nil {
 			protoGw.PutStreamData(result.ProtoMsg)
 		}
-		_ = g.sendFrameSync(connectionID, protoGw.NewErrorFrame("error", result.Error.Error(), "", ""))
+		_ = g.sendFrameSync(connectionID, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		return result.Action
 	}
 	return result.Action

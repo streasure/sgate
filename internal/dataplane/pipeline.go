@@ -53,6 +53,22 @@ var (
 // 为包级变量便于测试覆盖。
 var loginBindGrace = 5 * time.Second
 
+// clientErrorText 把 pipeline 内部错误转换为可回显给客户端的错误文案。
+// 已知哨兵错误（客户端据此自行处理，见 docs/client-guide.md「unknown connection」等）
+// 原样回显；其余（转发失败、完整性校验细节等内部错误串）一律 generic——
+// 内部拓扑/存储错误文案不外泄给客户端。
+func clientErrorText(err error) string {
+	switch {
+	case errors.Is(err, errPipelineMissingCmd),
+		errors.Is(err, errPipelineNoConn),
+		errors.Is(err, errPipelineUnbound),
+		errors.Is(err, errPipelineUnauthed),
+		errors.Is(err, errPipelineRateLimit):
+		return err.Error()
+	}
+	return "internal error"
+}
+
 // routeKeyCache 命令号到路由键字符串的驻留缓存（熔断/限流/降级按键读取）。
 // 有界：写满 routeKeyCacheMax 后新 cmd 不再驻留（绕过缓存直用 strconv）——
 // 已认证连接可用随机 cmd 无限灌缓存造成内存放大，正常业务 cmd 数远小于上限。
@@ -514,9 +530,9 @@ func (p *PipelineWorkerPool) processMessage(task *pipelineTaskData) {
 		}
 		// UDP 特殊路径：直接发送响应（无 connectionID 查找）
 		if task.isUDP {
-			_ = sendUDPFrame(task.conn, task.udpRemoteAddr, protoGw.NewErrorFrame("error", result.Error.Error(), "", ""))
+			_ = sendUDPFrame(task.conn, task.udpRemoteAddr, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		} else {
-			_ = p.gw.sendFrameAsync(task.connectionID, protoGw.NewErrorFrame("error", result.Error.Error(), "", ""))
+			_ = p.gw.sendFrameAsync(task.connectionID, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		}
 	}
 	applyAsyncResult(task.conn, task.wsConn, task.isUDP, task.udpRemoteAddr, result)
