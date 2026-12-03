@@ -77,7 +77,8 @@ type batchSweepItem struct {
 	conn      *Connection
 }
 
-// runBatchValidateSweep 执行一轮：收集在线会话 → 分片批量校验 → 踢失效。
+// runBatchValidateSweep 执行一轮：流式收集在线会话（攒满一个批次即校验，
+// 不再全量收集进切片——10 万在线时无界分配尖峰）→ 分片批量校验 → 踢失效。
 func (g *Engine) runBatchValidateSweep() {
 	defer panicutil.Recover(g.ctx, "dataplane.runBatchValidateSweep")
 
@@ -87,7 +88,19 @@ func (g *Engine) runBatchValidateSweep() {
 	}
 
 	size := g.batchValidateSize()
+	var checked, kicked, rpcFailed, online int
 	items := make([]batchSweepItem, 0, size)
+	flush := func() {
+		if len(items) == 0 {
+			return
+		}
+		online += len(items)
+		c, k, f := g.validateBatch(client, items)
+		checked += c
+		kicked += k
+		rpcFailed += f
+		items = items[:0]
+	}
 	g.connectionManager.ForEach(func(conn *Connection) bool {
 		aid := conn.GetAccountID()
 		key := conn.GetLoginKey()
@@ -100,69 +113,68 @@ func (g *Engine) runBatchValidateSweep() {
 			clientIP:  netutil.Host(conn.GetRemoteAddr()),
 			conn:      conn,
 		})
+		if len(items) >= size {
+			flush()
+		}
 		return true
 	})
-	if len(items) == 0 {
-		return
-	}
-
-	var checked, kicked, rpcFailed int
-	for start := 0; start < len(items); start += size {
-		end := min(start+size, len(items))
-		batch := items[start:end]
-
-		req := &protoLogin.BatchValidateLoginTokensReq{
-			Items: make([]*protoLogin.ValidateLoginTokenReq, len(batch)),
-		}
-		for i, it := range batch {
-			req.Items[i] = &protoLogin.ValidateLoginTokenReq{
-				AccountId:  it.accountID,
-				LoginToken: it.loginKey,
-				ClientIp:   it.clientIP,
-				// 不带 sgate/conn 上下文：loginserver 跳过会话写入，纯校验（含 IP 黑名单）
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		ack, err := client.BatchValidateLoginTokens(ctx, req)
-		cancel()
-		if err != nil {
-			rpcFailed += len(batch)
-			tlog.Warn(g.ctx, "batch validate RPC failed batch=%d/%d size=%d error=%v",
-				start/size+1, (len(items)+size-1)/size, len(batch), err)
-			continue
-		}
-		valids := ack.GetValid()
-		if len(valids) != len(batch) {
-			rpcFailed += len(batch)
-			tlog.Warn(g.ctx, "batch validate ack length mismatch want=%d got=%d",
-				len(batch), len(valids))
-			continue
-		}
-		for i, valid := range valids {
-			checked++
-			if valid {
-				continue
-			}
-			// 二次确认连接仍在线且未换 token（批量校验期间可能已重登/断开）
-			cur := batch[i].conn
-			if cur.GetAccountID() != batch[i].accountID || cur.GetLoginKey() != batch[i].loginKey {
-				continue
-			}
-			g.kickConn(cur, kickNotifyParams{
-				reason:  "ban",
-				code:    403,
-				message: "session revoked",
-			})
-			kicked++
-			tlog.Info(g.ctx, "batch validate kick accountId=%s conn=%s reason=ban",
-				batch[i].accountID, cur.ID())
-		}
-	}
+	flush()
 
 	if checked > 0 || kicked > 0 || rpcFailed > 0 {
 		tlog.Info(g.ctx, "batch validate sweep done online=%d checked=%d kicked=%d rpcFailed=%d",
-			len(items), checked, kicked, rpcFailed)
+			online, checked, kicked, rpcFailed)
 	}
+}
+
+// validateBatch 校验一批会话，返回 (checked, kicked, rpcFailed)。
+func (g *Engine) validateBatch(client protoLogin.LoginServiceClient, batch []batchSweepItem) (checked, kicked, rpcFailed int) {
+	size := len(batch)
+	req := &protoLogin.BatchValidateLoginTokensReq{
+		Items: make([]*protoLogin.ValidateLoginTokenReq, len(batch)),
+	}
+	for i, it := range batch {
+		req.Items[i] = &protoLogin.ValidateLoginTokenReq{
+			AccountId:  it.accountID,
+			LoginToken: it.loginKey,
+			ClientIp:   it.clientIP,
+			// 不带 sgate/conn 上下文：loginserver 跳过会话写入，纯校验（含 IP 黑名单）
+		}
+	}
+	// 用 Background 而非引擎 ctx：sweep 的停止已由外层 stopChan 语义控制，
+	// 引擎 ctx 取消会中断在途批次造成半轮校验（fail-closed 下误踢）
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ack, err := client.BatchValidateLoginTokens(ctx, req)
+	cancel()
+	if err != nil {
+		tlog.Warn(g.ctx, "batch validate RPC failed size=%d error=%v", size, err)
+		return 0, 0, len(batch)
+	}
+	valids := ack.GetValid()
+	if len(valids) != len(batch) {
+		tlog.Warn(g.ctx, "batch validate ack length mismatch want=%d got=%d",
+			len(batch), len(valids))
+		return 0, 0, len(batch)
+	}
+	for i, valid := range valids {
+		checked++
+		if valid {
+			continue
+		}
+		// 二次确认连接仍在线且未换 token（批量校验期间可能已重登/断开）
+		cur := batch[i].conn
+		if cur.GetAccountID() != batch[i].accountID || cur.GetLoginKey() != batch[i].loginKey {
+			continue
+		}
+		g.kickConn(cur, kickNotifyParams{
+			reason:  "ban",
+			code:    403,
+			message: "session revoked",
+		})
+		kicked++
+		tlog.Info(g.ctx, "batch validate kick accountId=%s conn=%s reason=ban",
+			batch[i].accountID, cur.ID())
+	}
+	return checked, kicked, rpcFailed
 }
 
 // parseBatchInterval 解析周期字符串；空/0/非法返回 0（关闭）。
