@@ -24,16 +24,22 @@ const wsMagicString = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 const maxWSHandshakeSize = 16 * 1024
 
 func (s *Server) getMaxWSFrameSize() int {
+	if s == nil {
+		return 4 * 1024 * 1024
+	}
 	p := s.rt.GetProtection()
-	if s == nil || p.MaxWSFrameSize <= 0 {
+	if p.MaxWSFrameSize <= 0 {
 		return 4 * 1024 * 1024
 	}
 	return p.MaxWSFrameSize
 }
 
 func (s *Server) getMaxWSBufferSize() int {
+	if s == nil {
+		return 4 * 1024 * 1024
+	}
 	p := s.rt.GetProtection()
-	if s == nil || p.MaxWSBufferSize <= 0 {
+	if p.MaxWSBufferSize <= 0 {
 		return 4 * 1024 * 1024
 	}
 	return p.MaxWSBufferSize

@@ -20,9 +20,10 @@ func parseProxyProtocolV1(data []byte) (clientIP string, headerLen int, ok bool)
 	if !bytes.HasPrefix(data, []byte(prefix)) {
 		return "", 0, false
 	}
-	// 头以 \r\n 结尾，上限 107 字节（规范）
+	// 头以 \r\n 结尾，上限 107 字节（规范）；idx 是 \r\n 起始位置，
+	// 头总长 = idx+2，因此上限判断必须含 \r\n 本身
 	idx := bytes.Index(data, []byte("\r\n"))
-	if idx < 0 || idx > 107 {
+	if idx < 0 || idx+2 > 107 {
 		return "", 0, false
 	}
 	line := string(data[:idx])
