@@ -45,6 +45,14 @@ func newTestProtector(t *testing.T, dropOnOverload bool, cpuThreshold float64) *
 	}
 }
 
+// TestStop_Idempotent 二次 Stop 不得 panic（close(stopChan) 曾无 sync.Once，
+// Engine.Close 注释称幂等，测试/嵌入场景双调用即崩）。
+func TestStop_Idempotent(t *testing.T) {
+	op := newTestProtector(t, false, 0)
+	op.Stop()
+	op.Stop() // 修复前：panic: close of closed channel
+}
+
 // TestOverloadNoDropWhenDisabled dropOnOverload=false（压测旁路）：采样但不置过载标志。
 func TestOverloadNoDropWhenDisabled(t *testing.T) {
 	op := newTestProtector(t, false, 0)

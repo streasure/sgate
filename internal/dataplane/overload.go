@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,7 @@ type OverloadProtector struct {
 	heapThreshold  uint64 // 仅用于 memPercent 展示，不参与过载判断
 	totalDropped   atomic.Int64
 	lastLogTime    atomic.Int64
+	stopOnce       sync.Once
 	// CPU 增量计算基线
 	lastCPUTime   float64 // 上次 process.Times() 的 User+System 总和（秒）
 	lastCheckTime time.Time
@@ -101,6 +103,7 @@ func NewOverloadProtector(cfg config.ProtectionConfig) *OverloadProtector {
 }
 
 func (op *OverloadProtector) Start() {
+	checkProcessSupport()
 	panicutil.GoLoop(context.Background(), "dataplane.overloadProtector", func() {
 		ticker := time.NewTicker(op.checkInterval)
 		defer ticker.Stop()
@@ -210,11 +213,16 @@ func (op *OverloadProtector) Stats() (cpuPercent float64, memPercent float64, ov
 	return cpuPercent, memPercent, op.IsOverloaded(), op.totalDropped.Load()
 }
 
+// Stop 停止监控循环；幂等（二次调用不再 close，避免 panic）。
 func (op *OverloadProtector) Stop() {
-	close(op.stopChan)
+	op.stopOnce.Do(func() {
+		close(op.stopChan)
+	})
 }
 
-func init() {
+// checkProcessSupport探测 gopsutil 进程监控在本平台是否可用。
+// 不能放包 init()：init 早于 tlog.Init，日志会被丢弃；挪到 Start 由调用方触发。
+func checkProcessSupport() {
 	if _, err := process.NewProcess(int32(os.Getpid())); err != nil {
 		tlog.Warn(context.Background(), "gopsutil process monitor unavailable on this platform, CPU/RSS monitoring disabled error=%v", err)
 	}
