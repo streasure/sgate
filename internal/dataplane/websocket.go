@@ -2,10 +2,10 @@ package dataplane
 
 import (
 	"fmt"
+	"net"
 	"time"
 
 	protoGw "github.com/streasure/protocol/gateway"
-	"github.com/streasure/util/netutil"
 	"github.com/streasure/util/panicutil"
 	"github.com/streasure/util/tlog"
 	"google.golang.org/protobuf/proto"
@@ -63,7 +63,7 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 			return ackErr
 		}
 		if g.rateLimiter != nil {
-			if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", netutil.AddrHost(wsConn.Conn.RemoteAddr())) {
+			if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", g.clientIPFor(connectionID, wsConn.Conn.RemoteAddr())) {
 				g.messagesDroppedRateLimit.Add(1)
 				ackErr := g.sendWebSocketLoginAck(wsConn, connectionID, message.SeqId, 429, "rate limited", "")
 				protoGw.PutClientMessage(message)
@@ -198,10 +198,11 @@ func (g *Engine) finishWSLoginGate(wsConn *WebSocketConnection, connectionID str
 		// 跨协程异步写（统一写出口，framer 自动封帧）
 		_ = g.sendFrameAsync(connectionID, data)
 	}
-	clientIP := ""
-	if wsConn.Conn != nil && wsConn.Conn.RemoteAddr() != nil {
-		clientIP = netutil.AddrHost(wsConn.Conn.RemoteAddr())
+	var fallback net.Addr
+	if wsConn.Conn != nil {
+		fallback = wsConn.Conn.RemoteAddr()
 	}
+	clientIP := g.clientIPFor(connectionID, fallback)
 	if !g.validateLoginKey(req.UserId, req.LoginKey, connectionID, clientIP, req.ServerId) {
 		ack(401, "invalid login key")
 		return

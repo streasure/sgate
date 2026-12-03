@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/panjf2000/gnet/v2"
@@ -93,6 +94,21 @@ func (g *Engine) validateLoginKey(userID, loginKey, connectionID, clientIP, serv
 	return ack.Valid
 }
 
+// clientIPFor 返回 LoginGate/限流使用的对端 IP：优先取连接对象上经 PROXY 协议
+// 或可信反代 XFF 改写后的 RemoteHost()（与 filter/kick/pipeline 口径一致），
+// 连接对象缺失时回退原始 socket 对端地址。
+func (g *Engine) clientIPFor(connectionID string, fallback net.Addr) string {
+	if conn := g.connectionManager.GetConnection(connectionID); conn != nil {
+		if host := conn.RemoteHost(); host != "" {
+			return host
+		}
+	}
+	if fallback == nil {
+		return ""
+	}
+	return netutil.AddrHost(fallback)
+}
+
 func (g *Engine) handleLoginGate(c gnet.Conn, connectionID string, message *protoGw.StreamData) gnet.Action {
 	// LoginGate 走捷径不经 pipeline，此处补齐过载/IP 限流检查。
 	// 成功路径由 finishLoginGate 异步持有 message（不归还解码池）；
@@ -107,7 +123,7 @@ func (g *Engine) handleLoginGate(c gnet.Conn, connectionID string, message *prot
 		return gnet.None
 	}
 	if g.rateLimiter != nil {
-		if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", netutil.AddrHost(c.RemoteAddr())) {
+		if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", g.clientIPFor(connectionID, c.RemoteAddr())) {
 			g.messagesDroppedRateLimit.Add(1)
 			ack := &protoGw.LoginGateAck{Code: 429, Message: "rate limited", SessionId: connectionID}
 			body, _ := proto.Marshal(ack)
@@ -164,7 +180,7 @@ func (g *Engine) finishLoginGate(c gnet.Conn, connectionID string, message *prot
 		data, _ := protoGw.MarshalClientMessage(&protoGw.StreamData{Cmd: protoGw.CmdLoginGateAck, Data: body, SeqId: message.SeqId})
 		_ = g.sendFrameAsync(connectionID, data)
 	}
-	if !g.validateLoginKey(req.UserId, req.LoginKey, connectionID, netutil.AddrHost(c.RemoteAddr()), req.ServerId) {
+	if !g.validateLoginKey(req.UserId, req.LoginKey, connectionID, g.clientIPFor(connectionID, c.RemoteAddr()), req.ServerId) {
 		writeAck(401, "invalid login key", req.ServerId)
 		return
 	}
