@@ -5,6 +5,12 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 
 ## [Unreleased]
 
+### Changed
+
+- tlog 配置清理：删除 `config/log/bench.yaml` 的 `stacktrace` 段——
+  treasure-slog 已移除该开关，error 及以上日志恒定附加调用堆栈
+  （行为写死，不再可配）
+
 ### Added
 
 - 有界化三件套：`routeKeyCache` 上限 65536（`ede9040`）、熔断器 `maxBreakers`

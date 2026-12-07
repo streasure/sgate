@@ -16,10 +16,6 @@ log:
       max_size: 100
       max_backups: 10
       max_age: 7
-  stacktrace:
-    enabled: true
-    level: error
-    depth: 10
   sampling:
     enabled: true
     initial: 10000
