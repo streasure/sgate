@@ -20,15 +20,7 @@ type TraceSpan struct {
 	EndTime      time.Time         // 结束时间
 	Duration     time.Duration     // 持续时间
 	Attributes   map[string]string // 附加属性
-	Events       []TraceEvent      // 事件
 	tracked      bool              // 是否已注册进 Tracer.traces（EndSpan 据此决定加锁）
-}
-
-// TraceEvent 追踪事件
-type TraceEvent struct {
-	Timestamp  time.Time         // 时间戳
-	Name       string            // 事件名称
-	Attributes map[string]string // 事件属性
 }
 
 // Tracer 追踪器
@@ -86,7 +78,6 @@ func (t *Tracer) StartSpan(traceID, spanName, parentSpanID string) *TraceSpan {
 		Name:         spanName,
 		StartTime:    time.Now(),
 		Attributes:   make(map[string]string),
-		Events:       make([]TraceEvent, 0),
 	}
 
 	// 采样逻辑：只追踪1%的请求
@@ -112,8 +103,9 @@ func (t *Tracer) StartSpan(traceID, spanName, parentSpanID string) *TraceSpan {
 func (t *Tracer) EndSpan(span *TraceSpan) {
 	now := time.Now()
 	if span.tracked {
-		// 已注册的 span 会被 cleanup/GetStats 在 t.mutex 下读 EndTime，
-		// 无锁写会造成 data race；未采样 span 不在 map 中，无需加锁。
+		// 已注册的 span 的 EndTime/Duration 由 EndSpan 写、cleanup 扫描读，
+		// 两者都在 t.mutex 下，无锁写会造成 data race；未采样 span 不在
+		// map 中，无需加锁。
 		t.mutex.Lock()
 		span.EndTime = now
 		span.Duration = now.Sub(span.StartTime)
@@ -139,56 +131,6 @@ func (t *Tracer) EndSpan(span *TraceSpan) {
 //	value: 属性值
 func (t *Tracer) AddAttribute(span *TraceSpan, key, value string) {
 	span.Attributes[key] = value
-}
-
-// AddEvent 添加事件到 span
-// 参数:
-//
-//	span: 追踪 span
-//	eventName: 事件名称
-//	attributes: 事件属性
-func (t *Tracer) AddEvent(span *TraceSpan, eventName string, attributes map[string]string) {
-	event := TraceEvent{
-		Timestamp:  time.Now(),
-		Name:       eventName,
-		Attributes: attributes,
-	}
-
-	span.Events = append(span.Events, event)
-}
-
-// GetTrace 获取完整追踪
-// 参数:
-//
-//	traceID: 追踪ID
-//
-// 返回值:
-//
-//	[]*TraceSpan: 追踪 span 列表
-func (t *Tracer) GetTrace(traceID string) []*TraceSpan {
-	t.mutex.RLock()
-	defer t.mutex.RUnlock()
-
-	traces, exists := t.traces[traceID]
-	if !exists {
-		return nil
-	}
-
-	// 复制一份返回，避免外部修改
-	result := make([]*TraceSpan, len(traces))
-	copy(result, traces)
-	return result
-}
-
-// CleanupTrace 清理追踪
-// 参数:
-//
-//	traceID: 追踪ID
-func (t *Tracer) CleanupTrace(traceID string) {
-	t.mutex.Lock()
-	defer t.mutex.Unlock()
-
-	delete(t.traces, traceID)
 }
 
 // cleanup 清理过期追踪
@@ -241,36 +183,6 @@ func (t *Tracer) cleanupExpiredTraces() {
 			delete(t.traces, traceID)
 		}
 	}
-}
-
-// GetStats 获取追踪统计信息
-// 返回值:
-//
-//	map[string]int: 统计信息
-func (t *Tracer) GetStats() map[string]int {
-	t.mutex.RLock()
-	defer t.mutex.RUnlock()
-
-	stats := map[string]int{
-		"totalTraces":  0,
-		"totalSpans":   0,
-		"activeTraces": 0,
-	}
-
-	stats["totalTraces"] = len(t.traces)
-
-	for _, spans := range t.traces {
-		stats["totalSpans"] += len(spans)
-		// 检查是否有未结束的 span
-		for _, span := range spans {
-			if span.EndTime.IsZero() {
-				stats["activeTraces"]++
-				break
-			}
-		}
-	}
-
-	return stats
 }
 
 // GenerateTraceID 生成追踪ID

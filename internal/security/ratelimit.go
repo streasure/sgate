@@ -358,25 +358,6 @@ func (rl *RateLimiter) peek(dimension, key string) bool {
 	return bucket.tokens.Load() > 0
 }
 
-func (rl *RateLimiter) GetTokens(dimension, key string) int {
-	sk := shardKey(dimension, key)
-	sh := rl.shardFor(sk)
-	sh.mu.RLock()
-	bucket := sh.dims[dimension][key]
-	sh.mu.RUnlock()
-
-	if bucket == nil {
-		rl.cfgMu.RLock()
-		defer rl.cfgMu.RUnlock()
-		if config, ok := rl.dimensionConfigs[dimension]; ok {
-			return config.MaxTokens
-		}
-		return rl.maxTokens
-	}
-
-	return int(bucket.tokens.Load())
-}
-
 func (rl *RateLimiter) SetDimensionConfig(dimension string, config DimensionConfig) {
 	rl.cfgMu.Lock()
 	rl.dimensionConfigs[dimension] = config
@@ -396,29 +377,6 @@ func (rl *RateLimiter) GetDimensionConfig(dimension string) DimensionConfig {
 		}
 	}
 	return config
-}
-
-func (rl *RateLimiter) SetMaxTokens(maxTokens int) {
-	rl.cfgMu.Lock()
-	defer rl.cfgMu.Unlock()
-	rl.maxTokens = maxTokens
-	rl.burstTokens = maxTokens * 2
-}
-
-func (rl *RateLimiter) SetTokenRefresh(tokenRefresh time.Duration) {
-	rl.cfgMu.Lock()
-	defer rl.cfgMu.Unlock()
-	rl.tokenRefresh = tokenRefresh
-}
-
-func (rl *RateLimiter) Clear() {
-	for i := range rl.shards {
-		sh := &rl.shards[i]
-		sh.mu.Lock()
-		clear(sh.dims)
-		clear(sh.counts)
-		sh.mu.Unlock()
-	}
 }
 
 func (rl *RateLimiter) ClearDimension(dimension string) {

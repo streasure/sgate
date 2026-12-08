@@ -35,7 +35,6 @@ type Engine struct {
 	connectionManager *ConnectionManager
 	stopChan          chan struct{}
 	ctx               context.Context
-	gatewayID         string
 	cfg               atomic.Pointer[config.Config]
 	wsConnections     sync.Map
 	configPath        string
@@ -241,7 +240,6 @@ func NewEngine(ctx context.Context, cfg *config.Config, configPath string, res *
 		configUpdateChan:          make(chan *config.Config, 1),
 		overloadProtector:         NewOverloadProtector(cfg.Protection),
 		msgRate:                   newMessageRateTracker(60 * time.Second),
-		gatewayID:                 gatewayInstanceID(*cfg),
 		connectionDurationTracker: obs.NewLatencyTracker(10000),
 		buildVersion:              version,
 	}
@@ -678,11 +676,6 @@ func (g *Engine) GetShardedCoalescer() *ShardedWriteCoalescer {
 	return g.shardedCoalescer
 }
 
-// GetGatewayID 返回在每个后端流中通告的稳定身份标识。
-func (g *Engine) GetGatewayID() string {
-	return g.gatewayID
-}
-
 // GetServerID 返回用于注册此网关的 etcd 实例ID。
 func (g *Engine) GetServerID() string {
 	return g.serverID
@@ -841,15 +834,4 @@ func (g *Engine) releaseLoginSlot() {
 	case <-g.loginSlots:
 	default:
 	}
-}
-
-func gatewayInstanceID(cfg config.Config) string {
-	if cfg.Cluster.NodeID != "" {
-		return cfg.Cluster.NodeID
-	}
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		hostname = "sgate"
-	}
-	return fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), cfg.GRPC.Port)
 }

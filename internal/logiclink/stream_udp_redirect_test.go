@@ -134,8 +134,6 @@ func (g *streamGW) GetGRPCConfig() config.GRPCConfig                   { return 
 func (g *streamGW) GetStreamConfig() config.StreamConfig {
 	return config.StreamConfig{BatchPush: g.batchPush}
 }
-func (g *streamGW) GetGatewayID() string                                  { return "gw-test" }
-func (g *streamGW) GetServerID() string                                   { return "gw-test" }
 func (g *streamGW) GetLogicClient(string) dataplane.LogicClientProvider   { return nil }
 func (g *streamGW) GetShardedCoalescer() *dataplane.ShardedWriteCoalescer { return g.coal }
 func (g *streamGW) KickByAccounts([]string, string) int                   { return 0 }

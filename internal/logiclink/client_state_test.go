@@ -15,8 +15,6 @@ type fakeGateway struct{}
 func (fakeGateway) GetConnectionManager() *dataplane.ConnectionManager { return nil }
 func (fakeGateway) GetStreamConfig() config.StreamConfig               { return config.StreamConfig{} }
 func (fakeGateway) GetGRPCConfig() config.GRPCConfig                   { return config.GRPCConfig{} }
-func (fakeGateway) GetGatewayID() string                               { return "gw-test" }
-func (fakeGateway) GetServerID() string                                { return "gw-test" }
 func (fakeGateway) AddPushedToClient(int64)                            {}
 func (fakeGateway) AddPushDroppedNoConn(int64)                         {}
 func (fakeGateway) GetLogicClient(string) dataplane.LogicClientProvider {

@@ -10,8 +10,6 @@ type GatewayInterface interface {
 	GetConnectionManager() *dataplane.ConnectionManager
 	GetGRPCConfig() config.GRPCConfig
 	GetStreamConfig() config.StreamConfig
-	GetGatewayID() string
-	GetServerID() string
 	AddPushedToClient(n int64)
 	AddPushDroppedNoConn(n int64)
 	GetLogicClient(serverID string) dataplane.LogicClientProvider

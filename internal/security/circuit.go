@@ -23,7 +23,6 @@ type CircuitBreaker struct {
 	failureCount     atomic.Int32
 	successCount     atomic.Int32
 	lastFailureTime  atomic.Int64
-	trippedCount     atomic.Int64
 	mutex            sync.Mutex
 	name             string
 }
@@ -105,38 +104,16 @@ func (cb *CircuitBreaker) RecordFailure() {
 		cb.failureCount.Add(1)
 		cb.lastFailureTime.Store(time.Now().UnixNano())
 		if cb.failureCount.Load() >= int32(cb.failureThreshold) {
-			if cb.state.CompareAndSwap(int32(StateClosed), int32(StateOpen)) {
-				cb.trippedCount.Add(1)
-			}
+			cb.state.CompareAndSwap(int32(StateClosed), int32(StateOpen))
 		}
 
 	case StateHalfOpen:
 		if cb.state.CompareAndSwap(int32(StateHalfOpen), int32(StateOpen)) {
 			cb.lastFailureTime.Store(time.Now().UnixNano())
-			cb.trippedCount.Add(1)
 		}
 
 	case StateOpen:
 		cb.lastFailureTime.Store(time.Now().UnixNano())
-	}
-}
-
-// GetState 获取熔断器状态
-func (cb *CircuitBreaker) GetState() CircuitBreakerState {
-	return CircuitBreakerState(cb.state.Load())
-}
-
-// GetStateString 获取熔断器状态字符串
-func (cb *CircuitBreaker) GetStateString() string {
-	switch cb.GetState() {
-	case StateClosed:
-		return "closed"
-	case StateOpen:
-		return "open"
-	case StateHalfOpen:
-		return "half-open"
-	default:
-		return "unknown"
 	}
 }
 
@@ -204,25 +181,4 @@ func (cbm *CircuitBreakerManager) RemoveBreaker(name string) {
 	if _, loaded := cbm.breakers.LoadAndDelete(name); loaded {
 		cbm.count.Add(-1)
 	}
-}
-
-// GetTrippedCount 返回所有熔断器累计触发次数
-func (cbm *CircuitBreakerManager) GetTrippedCount() int64 {
-	var total int64
-	cbm.breakers.Range(func(_, v any) bool {
-		if breaker, ok := v.(*CircuitBreaker); ok {
-			total += breaker.trippedCount.Load()
-		}
-		return true
-	})
-	return total
-}
-
-func (cbm *CircuitBreakerManager) ListBreakers() map[string]*CircuitBreaker {
-	breakers := make(map[string]*CircuitBreaker)
-	cbm.breakers.Range(func(key, value any) bool {
-		breakers[key.(string)] = value.(*CircuitBreaker)
-		return true
-	})
-	return breakers
 }

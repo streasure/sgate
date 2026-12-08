@@ -94,12 +94,6 @@ func (c *Connection) SetState(old, new ConnState) bool {
 	return c.state.CompareAndSwap(int32(old), int32(new))
 }
 
-// IsBound 判断连接是否已绑定到服务器。
-func (c *Connection) IsBound() bool {
-	v := c.serverID.Load()
-	return v != nil && *v != ""
-}
-
 // IsAuthenticated 判断连接是否已完成用户认证（UUID非空且不以temp_开头）。
 func (c *Connection) IsAuthenticated() bool {
 	uuid := c.GetUserUUID()
@@ -427,17 +421,6 @@ func (c *Connection) Send(data []byte) error {
 	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
 	return c.asyncWrite(int64(4+len(data)), func(cb gnet.AsyncCallback) error {
 		return c.Conn.AsyncWritev([][]byte{header[:], data}, cb)
-	}, AsyncWriteCallback)
-}
-
-// SendMulti 发送已组装好的合并数据。
-func (c *Connection) SendMulti(combined []byte) error {
-	if c.Conn == nil {
-		return fmt.Errorf("connection is nil")
-	}
-	c.touch()
-	return c.asyncWrite(int64(len(combined)), func(cb gnet.AsyncCallback) error {
-		return c.Conn.AsyncWrite(combined, cb)
 	}, AsyncWriteCallback)
 }
 

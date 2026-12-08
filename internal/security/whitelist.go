@@ -1,8 +1,6 @@
 package security
 
 import (
-	"maps"
-	"slices"
 	"sync"
 )
 
@@ -76,23 +74,6 @@ func (wbl *WhitelistBlacklist) AddToWhitelist(key string) error {
 	return nil
 }
 
-// RemoveFromWhitelist 从白名单中移除
-// 参数:
-//
-//	key: 要移除的键
-//
-// 返回值:
-//
-//	err: 错误信息
-func (wbl *WhitelistBlacklist) RemoveFromWhitelist(key string) error {
-	// 从内存移除
-	wbl.mu.Lock()
-	delete(wbl.whitelist, key)
-	wbl.mu.Unlock()
-
-	return nil
-}
-
 // AddToBlacklist 添加到黑名单
 // 参数:
 //
@@ -105,23 +86,6 @@ func (wbl *WhitelistBlacklist) AddToBlacklist(key string) error {
 	// 添加到内存
 	wbl.mu.Lock()
 	wbl.blacklist[key] = true
-	wbl.mu.Unlock()
-
-	return nil
-}
-
-// RemoveFromBlacklist 从黑名单中移除
-// 参数:
-//
-//	key: 要移除的键
-//
-// 返回值:
-//
-//	err: 错误信息
-func (wbl *WhitelistBlacklist) RemoveFromBlacklist(key string) error {
-	// 从内存移除
-	wbl.mu.Lock()
-	delete(wbl.blacklist, key)
 	wbl.mu.Unlock()
 
 	return nil
@@ -149,31 +113,9 @@ func (wbl *WhitelistBlacklist) ReplaceBlacklist(keys []string) {
 	wbl.mu.Unlock()
 }
 
-// WhitelistEmpty 返回白名单是否为空（无锁拷贝检查，避免热路径每次 GetWhitelist 分配切片）。
+// WhitelistEmpty 返回白名单是否为空（无锁拷贝检查，避免热路径每次读白名单分配切片）。
 func (wbl *WhitelistBlacklist) WhitelistEmpty() bool {
 	wbl.mu.RLock()
 	defer wbl.mu.RUnlock()
 	return len(wbl.whitelist) == 0
-}
-
-// GetWhitelist 获取白名单
-// 返回值:
-//
-//	[]string: 白名单列表
-func (wbl *WhitelistBlacklist) GetWhitelist() []string {
-	wbl.mu.RLock()
-	defer wbl.mu.RUnlock()
-
-	return slices.Collect(maps.Keys(wbl.whitelist))
-}
-
-// GetBlacklist 获取黑名单
-// 返回值:
-//
-//	[]string: 黑名单列表
-func (wbl *WhitelistBlacklist) GetBlacklist() []string {
-	wbl.mu.RLock()
-	defer wbl.mu.RUnlock()
-
-	return slices.Collect(maps.Keys(wbl.blacklist))
 }

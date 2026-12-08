@@ -28,6 +28,18 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
   （session ID 解析端零消费方，生成侧 `formatSessionID` 保留）；对应墓碑测试
   同轮删除，`session_id_test` 只留生成语义（跨网关不重号 / 进程内唯一 / 未设置
   退化旧格式）
+- 19 个零调用导出方法（跨仓扫描、逐个核实调用点后删除）：`Config.PortAddress`、
+  `Connection.IsBound`/`SendMulti`、`obs.Tracer.AddEvent`/`GetTrace`/`CleanupTrace`/
+  `GetStats`（连带只写不读的 `TraceSpan.Events`/`TraceEvent`）、security 的
+  `CircuitBreaker.GetState`/`GetStateString`、`CircuitBreakerManager.GetTrippedCount`/
+  `ListBreakers`（连带只写不读的 `trippedCount`）、`RateLimiter.GetTokens`/
+  `SetMaxTokens`/`SetTokenRefresh`/`Clear`、`WhitelistBlacklist.RemoveFromWhitelist`/
+  `RemoveFromBlacklist`/`GetWhitelist`/`GetBlacklist`（`Add*`/`Replace*`/`IsIn*`/
+  `WhitelistEmpty` 在用，保留）
+- `GatewayInterface.GetGatewayID`/`GetServerID` 接口项 + `Engine.GetGatewayID`、
+  `gatewayID` 字段、`gatewayInstanceID`——sgate 从未在拨入流上发 `MetaGatewayID`
+  （logic `handleStream` 靠 streamID 兜底），该身份生成侧恒无消费方；
+  `Engine.GetServerID` 在 `login.go` 有调用，保留；3 个测试 fake 同步摘除
 
 ### Added
 

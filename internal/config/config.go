@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net/netip"
-	"strconv"
 	"strings"
 	"time"
 
@@ -62,14 +61,6 @@ type PipelineConfig struct {
 type PerfConfig struct {
 	GcPercent          int `yaml:"gcPercent"`          // GOGC 等价：堆增长触发 GC 的百分比（默认 300）
 	MemoryLimitPercent int `yaml:"memoryLimitPercent"` // GOMEMLIMIT 等价：软内存上限占总内存百分比（推荐 80-90）
-}
-
-// PortAddress 返回格式化的监听地址（如 ":8080"），端口无效时返回空字符串
-func (c *Config) PortAddress() string {
-	if c.HttpPort <= 0 {
-		return ""
-	}
-	return ":" + strconv.Itoa(c.HttpPort)
 }
 
 // MonitoringConfig 监控接入配置（可插拔）

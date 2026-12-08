@@ -27,8 +27,6 @@ func newGRPCFakeGateway() *grpcFakeGateway {
 func (f *grpcFakeGateway) GetConnectionManager() *dataplane.ConnectionManager { return f.cm }
 func (f *grpcFakeGateway) GetStreamConfig() config.StreamConfig               { return config.StreamConfig{} }
 func (f *grpcFakeGateway) GetGRPCConfig() config.GRPCConfig                   { return config.GRPCConfig{} }
-func (f *grpcFakeGateway) GetGatewayID() string                               { return "gw-test" }
-func (f *grpcFakeGateway) GetServerID() string                                { return "gw-test" }
 func (f *grpcFakeGateway) AddPushedToClient(int64)                            {}
 func (f *grpcFakeGateway) AddPushDroppedNoConn(int64)                         {}
 func (f *grpcFakeGateway) GetLogicClient(string) dataplane.LogicClientProvider {
