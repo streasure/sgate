@@ -47,59 +47,16 @@ func TestGenerateConnectionID_UniqueInProcess(t *testing.T) {
 	}
 }
 
-// TestParseSessionGateway_Roundtrip 验证生成→解析往返一致。
-func TestParseSessionGateway_Roundtrip(t *testing.T) {
-	cases := []string{
-		"gateway-1",   // 普通
-		"gw_1",        // serverID 含下划线
-		"node-007",    // 含数字结尾
-		"a_1_2",       // 多段下划线
-		"sgate-zh-01", // 带 zone 风格
-	}
-	for _, gw := range cases {
-		withGatewayID(t, gw)
-		id := GenerateConnectionID()
-		got := ParseSessionGateway(id)
-		if got != gw {
-			t.Fatalf("ParseSessionGateway(%q)=%q want %q", id, got, gw)
-		}
-	}
-}
-
-// TestParseSessionGateway_OldFormatAndInvalid 验证旧格式与非法输入返回空不 panic。
-func TestParseSessionGateway_OldFormatAndInvalid(t *testing.T) {
-	cases := []string{
-		"conn_1700000000000000000_42", // 旧格式：ts、counter 之间无 gateway 段
-		"conn_42",                     // 只有一段
-		"conn_",                       // 空尾
-		"conn_gw_abc_42",              // ts 段非纯数字
-		"conn_gw_123_x",               // counter 段非纯数字
-		"conn_gw_123_",                // counter 段为空
-		"temp_1700000000000000000_1",  // 非 conn_ 前缀
-		"",                            // 空串
-		"conn__123_45",                // gateway 段为空（非生成路径，非法）
-	}
-	for _, id := range cases {
-		if got := ParseSessionGateway(id); got != "" {
-			t.Fatalf("ParseSessionGateway(%q)=%q want \"\"", id, got)
-		}
-	}
-}
-
-// TestGenerateConnectionID_NoGatewayFallback 验证未设置网关身份时退化旧格式、
-// 解析返回空（测试/工具进程零破坏兼容，决策点 4）。
+// TestGenerateConnectionID_NoGatewayFallback 验证未设置网关身份时退化为
+// conn_{ts}_{counter} 旧格式（测试/工具进程零破坏兼容，决策点 4）。
 func TestGenerateConnectionID_NoGatewayFallback(t *testing.T) {
 	withGatewayID(t, "")
 	id := GenerateConnectionID()
 	if !strings.HasPrefix(id, "conn_") {
 		t.Fatalf("id=%q want conn_ prefix", id)
 	}
-	// 退化格式仍有 ts_counter 两段纯数字 → 无 gateway 段可解析
-	if got := ParseSessionGateway(id); got != "" {
-		t.Fatalf("ParseSessionGateway(%q)=%q want \"\" for legacy format", id, got)
-	}
-	// 旧格式字面量同样返回空
-	if got := ParseSessionGateway("conn_1700000000000000000_1"); got != "" {
-		t.Fatalf("legacy literal parse=%q want \"\"", got)
+	// 退化格式 = conn_{ts}_{counter}：去掉前缀后恰好一个下划线分隔两段
+	if got := strings.TrimPrefix(id, "conn_"); strings.Count(got, "_") != 1 {
+		t.Fatalf("legacy id %q want exactly one underscore (ts_counter)", id)
 	}
 }

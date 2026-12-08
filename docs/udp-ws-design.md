@@ -251,7 +251,7 @@ handleUDPDatagram(c, data)
 
 ### 5.3 回程分流（**唯一**新增分支）
 
-下行已知 cmd 的调用点共 5 处（`SendToClient`、`BroadcastAll`、`stream` 单条、`stream` 广播、`stream` 批量累积）。**不得在每处写 `if IsUDPCmd`**——判断逻辑收敛到一个方法，调用点只换方法名：
+下行已知 cmd 的调用点（`stream` 单条、`stream` 广播、`stream` 批量累积；gRPC 侧 `SendToClient`/`BroadcastAll` 已随协议破坏性变更删除，走 stream 通道）。**不得在每处写 `if IsUDPCmd`**——判断逻辑收敛到一个方法，调用点只换方法名：
 
 ```go
 // dataplane 包：全系统唯一分流点
@@ -293,12 +293,9 @@ func (c *Connection) SetUDPDownlink(d UDPDownlink) // ASSOCIATE 成功时注入
 
 | 调用点 | 改造 |
 | --- | --- |
-| `grpc_server.go` `SendToClient` | `conn.Send` → `conn.SendByCmd(req.GetCmd(), data)` |
-| `grpc_server.go` `sendToConnections`（BroadcastAll） | 增加 cmd 参数，内部 `SendByCmd` |
 | `stream.go` 单条推送 | `conn.Send` → `conn.SendByCmd(msg.Cmd, ...)` |
 | `stream.go` 广播（空 SessionId） | 同上 |
 | `stream.go` 批量累积 | **入 batch 前分流**，见下 |
-| `manager.go` `SendToUser`（内部通知） | 保持 `Send`（拿不到 cmd，本就该可靠） |
 
 **批量路径的坑**：`PushBatch` 混装不同 cmd 的 `PushItem`，外层帧是 `CmdPushBatch=9000002`。若先打包再判断，UDP 消息会被裹进 WS 帧。因此**必须在入 batch 之前分流**——`flushBatch` 累积循环里 `m.Cmd` 已可见：
 
@@ -389,7 +386,7 @@ udp:
 
 - `dataplane`：`UDPDownlink` 接口 + `SetUDPDownlink` + **`SendByCmd` 唯一分流点**
 - `SendByCmd` 内**新鲜度条件**（§8.5）：`now - lastSeen ≤ idleTimeout/2` 才走 UDP，否则直接 WS（stale 黑洞窗口砍半，零新配置）
-- 5 个已知 cmd 调用点改 `SendByCmd`（只换方法名）；`SendToUser` 保持 `Send`
+- 已知 cmd 调用点改 `SendByCmd`（只换方法名；gRPC `SendToClient`/`BroadcastAll` 与 `manager.go` `SendToUser` 后随协议破坏性变更删除，现存调用点全在 `stream.go`）
 - `stream` 批量：**入 batch 前按号段分流**，UDP 消息不进 `PushBatch`、不走 coalescer
 - `dataplane`：Engine 实现 `SendUDP`（查 `byConnID` → 新鲜度检查 → `sendUDPFrame`），ASSOCIATE 成功时注入
 

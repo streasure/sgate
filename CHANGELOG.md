@@ -11,6 +11,24 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
   treasure-slog 已移除该开关，error 及以上日志恒定附加调用堆栈
   （行为写死，不再可配）
 
+### Removed
+
+- 废弃 gRPC `service Gateway` 的 8 个 handler——**协议破坏性变更**（配 protocol
+  `2817605`）：`CloseSession`/`KickSession`/`SendToClient`/`Broadcast`/
+  `BroadcastAll`/`JoinGroup`/`LeaveGroup`/`GetGroupInfo`。logic 侧早已改走
+  `GatewayStream.OnData` flip 通道，这 8 条 RPC 六仓零调用方；网关只保留
+  `GatewayStream` + `KickService`（loginserver 踢人）。apidiff 无基线 tag
+  （sgate 未打 tag），但按破坏性变更流程记账
+- 连接分组子系统：`dataplane/group.go`、`ConnectionManager` 的
+  `AddUserToGroup`/`RemoveUserFromGroup`/`CreateGroup`/`DeleteGroup`/
+  `GetGroupMemberCount`/`GetGroupSessions` 及 `serverUserConnections` 索引——
+  唯一消费方是上面已删的 `JoinGroup`/`LeaveGroup`/`GetGroupInfo` RPC，逻辑侧
+  分组是 logic SDK 自己的 `Server.JoinGroup`（不经过网关），不受影响
+- `ConnectionManager.SendToUser`（零调用）、`ParseSessionGateway`/`isASCIIDigits`
+  （session ID 解析端零消费方，生成侧 `formatSessionID` 保留）；对应墓碑测试
+  同轮删除，`session_id_test` 只留生成语义（跨网关不重号 / 进程内唯一 / 未设置
+  退化旧格式）
+
 ### Added
 
 - 有界化三件套：`routeKeyCache` 上限 65536（`ede9040`）、熔断器 `maxBreakers`

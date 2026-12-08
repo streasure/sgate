@@ -21,15 +21,12 @@ type ConnectionManager struct {
 	// accountConnections 按登录账号 accountId → 连接集合（KickAccounts 用）。
 	// 同账号可同时登录不同逻辑服（多连接在线）：存单连接会互相覆盖，
 	// 封禁时只踢中最新一条、漏踢其余。写仅登录/断连，读仅 Kick，互斥锁足够。
-	accountMu             sync.Mutex
-	accountConnections    map[string]map[string]struct{}
-	serverUserConnections sync.Map
-	groups                sync.Map
-	groupMutex            sync.RWMutex
-	count                 atomic.Int32
-	stopCh                chan struct{}
-	checkDone             chan struct{}
-	checkStarted          atomic.Bool // StartConnectionChecker 是否已启动
+	accountMu          sync.Mutex
+	accountConnections map[string]map[string]struct{}
+	count              atomic.Int32
+	stopCh             chan struct{}
+	checkDone          chan struct{}
+	checkStarted       atomic.Bool // StartConnectionChecker 是否已启动
 
 	ipConnections map[string]int32 // IP → 当前连接数
 	ipMu          sync.RWMutex
@@ -73,8 +70,7 @@ func GenerateConnectionID() string {
 }
 
 // formatSessionID 拼装会话 ID：conn_[{gatewayID}_]{ts}_{counter}。
-// gatewayID 可含下划线——解析方从右取两段纯数字（counter、ts），
-// 其余即 gatewayID（见 ParseSessionGateway）。
+// gatewayID 段保证跨网关不重号（生成侧唯一消费方；解析见消费方仓）。
 func formatSessionID(gatewayID string, ts int64, counter uint64) string {
 	var b strings.Builder
 	b.Grow(len(gatewayID) + 48)
@@ -87,41 +83,6 @@ func formatSessionID(gatewayID string, ts int64, counter uint64) string {
 	b.WriteByte('_')
 	b.WriteString(strconv.FormatUint(counter, 10))
 	return b.String()
-}
-
-// ParseSessionGateway 从会话 ID 解析网关身份（自描述 session ID 的解析端，
-// roadmap P3-1）。格式 conn_{gatewayID}_{UnixNano}_{counter}：从右取两段
-// 纯数字（counter、ts），其余部分即 gatewayID——因此 gatewayID 含下划线
-// 或以数字结尾均可正确还原。
-// 旧格式（无 gatewayID 段）或非 conn_ 前缀/字段非法时返回 ""。
-func ParseSessionGateway(sessionID string) string {
-	rest, ok := strings.CutPrefix(sessionID, "conn_")
-	if !ok {
-		return ""
-	}
-	i := strings.LastIndexByte(rest, '_')
-	if i < 0 || !isASCIIDigits(rest[i+1:]) {
-		return ""
-	}
-	rest = rest[:i]
-	j := strings.LastIndexByte(rest, '_')
-	if j < 0 || !isASCIIDigits(rest[j+1:]) {
-		return "" // 旧格式 conn_{ts}_{counter}：无 gatewayID 段
-	}
-	return rest[:j]
-}
-
-// isASCIIDigits 判断非空且全为 0-9（时间戳与序号段的校验）。
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // NewConnectionManager 创建新的连接管理器实例。
@@ -277,11 +238,6 @@ func (cm *ConnectionManager) RemoveConnection(connectionID string) {
 	if accountID := conn.GetAccountID(); accountID != "" {
 		cm.removeAccountConnection(accountID, connectionID)
 	}
-	serverID := conn.GetServerID()
-	userUUID := conn.GetUserUUID()
-	cm.serverUserConnections.Delete(serverUserKey{serverID: serverID, userUUID: userUUID})
-	// 扫描所有 group，移除该 serverUser 成员
-	cm.removeMemberFromAllGroups(serverID, userUUID)
 	// 追踪 IP 连接数
 	remoteIP := netutil.Host(conn.GetRemoteAddr())
 	cm.decrementIP(remoteIP)
@@ -363,141 +319,11 @@ func (cm *ConnectionManager) UpdateConnectionUserUUID(connectionID, userUUID str
 		conn.SetUserUUID(userUUID)
 		cm.userConnections.DeleteIf(oldUUID, connectionID)
 		cm.userConnections.Store(userUUID, connectionID)
-		// 清理旧 serverUser 键（否则 serverUserConnections 残留孤儿条目）
-		if oldUUID != "" && oldUUID != userUUID {
-			key := serverUserKey{serverID: conn.GetServerID(), userUUID: oldUUID}
-			if cur, ok := cm.serverUserConnections.Load(key); ok && cur == connectionID {
-				cm.serverUserConnections.Delete(key)
-			}
-		}
-		cm.serverUserConnections.Store(serverUserKey{serverID: conn.GetServerID(), userUUID: userUUID}, connectionID)
 	}
 }
 
 func (cm *ConnectionManager) GetConnectionCount() int {
 	return int(cm.count.Load())
-}
-
-// SendToUser 向指定用户发送数据。
-func (cm *ConnectionManager) SendToUser(userUUID string, data []byte) {
-	connectionID, ok := cm.userConnections.Load(userUUID)
-	if !ok {
-		return
-	}
-	if conn := cm.GetConnection(connectionID); conn != nil {
-		conn.Send(data)
-	}
-}
-
-// AddUserToGroup 将用户添加到指定分组。
-func (cm *ConnectionManager) AddUserToGroup(groupID, serverID, userUUID string) {
-	cm.groupMutex.Lock()
-	defer cm.groupMutex.Unlock()
-
-	v, ok := cm.groups.Load(groupID)
-	var group *ConnectionGroupInfo
-	if !ok {
-		group = &ConnectionGroupInfo{
-			Name:    groupID,
-			Members: make(map[serverUserKey]struct{}),
-		}
-		cm.groups.Store(groupID, group)
-	} else {
-		group = v.(*ConnectionGroupInfo)
-	}
-	group.AddMember(serverUserKey{serverID: serverID, userUUID: userUUID})
-}
-
-// RemoveUserFromGroup 从分组中移除用户，分组为空时自动删除。
-func (cm *ConnectionManager) RemoveUserFromGroup(groupID, serverID, userUUID string) {
-	cm.groupMutex.Lock()
-	defer cm.groupMutex.Unlock()
-
-	v, ok := cm.groups.Load(groupID)
-	if !ok {
-		return
-	}
-	group := v.(*ConnectionGroupInfo)
-	empty := group.RemoveMember(serverUserKey{serverID: serverID, userUUID: userUUID})
-	if empty {
-		cm.groups.Delete(groupID)
-	}
-}
-
-// removeMemberFromAllGroups 扫描所有分组并移除指定 serverUser 成员，分组为空时删除。
-// 持有写锁时调用（由 RemoveConnection 路径使用）。
-func (cm *ConnectionManager) removeMemberFromAllGroups(serverID, userUUID string) {
-	cm.groupMutex.Lock()
-	defer cm.groupMutex.Unlock()
-	key := serverUserKey{serverID: serverID, userUUID: userUUID}
-	var emptyGroups []string
-	cm.groups.Range(func(k, v any) bool {
-		groupID, ok := k.(string)
-		if !ok {
-			return true
-		}
-		group, ok := v.(*ConnectionGroupInfo)
-		if !ok {
-			return true
-		}
-		if group.RemoveMember(key) {
-			emptyGroups = append(emptyGroups, groupID)
-		}
-		return true
-	})
-	for _, k := range emptyGroups {
-		cm.groups.Delete(k)
-	}
-}
-
-// CreateGroup 创建新的连接分组。
-func (cm *ConnectionManager) CreateGroup(groupID, groupName string) {
-	cm.groupMutex.Lock()
-	defer cm.groupMutex.Unlock()
-
-	if _, ok := cm.groups.Load(groupID); !ok {
-		cm.groups.Store(groupID, &ConnectionGroupInfo{
-			Name:    groupName,
-			Members: make(map[serverUserKey]struct{}),
-		})
-	}
-}
-
-// DeleteGroup 删除指定分组。
-func (cm *ConnectionManager) DeleteGroup(groupID string) {
-	cm.groupMutex.Lock()
-	defer cm.groupMutex.Unlock()
-	cm.groups.Delete(groupID)
-}
-
-// GetGroupMemberCount 获取指定分组的成员数量。
-func (cm *ConnectionManager) GetGroupMemberCount(groupID string) int {
-	cm.groupMutex.RLock()
-	defer cm.groupMutex.RUnlock()
-	v, ok := cm.groups.Load(groupID)
-	if !ok {
-		return 0
-	}
-	return v.(*ConnectionGroupInfo).MemberCount()
-}
-
-// GetGroupSessions 获取指定分组的所有会话ID列表。
-func (cm *ConnectionManager) GetGroupSessions(groupID string) []string {
-	cm.groupMutex.RLock()
-	defer cm.groupMutex.RUnlock()
-	v, ok := cm.groups.Load(groupID)
-	if !ok {
-		return nil
-	}
-	group := v.(*ConnectionGroupInfo)
-	members := group.Snapshot()
-	sessions := make([]string, 0, len(members))
-	for _, key := range members {
-		if value, ok := cm.serverUserConnections.Load(key); ok {
-			sessions = append(sessions, value.(string))
-		}
-	}
-	return sessions
 }
 
 // StartConnectionChecker 启动空闲连接检查器，定期关闭超时的空闲连接。

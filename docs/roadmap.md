@@ -16,8 +16,8 @@
 | FrameBuf 默认值 | 零值回退 `4MiB`；百万连接建议显式 `64KiB`（见 `config_defaults_test`） |
 | 连接级流控 | `protection.maxMessagesPerConn`（0=不限），pipeline 阶段 2.5 检查 |
 | 重连处理 | 重连时主动关闭旧连接 |
-| 分片化连接表 | ConnectionManager 分片 map；Group 成员无泄漏 |
-| 分片并发广播 | `BroadcastAll`/`broadcastGroup` 先快照再 32 worker 分片并发投递（共享 `sendToConnections`），百万连接广播不再阻塞 gRPC handler；返回仅保证「已分发」 |
+| 分片化连接表 | ConnectionManager 分片 map（sessionID 热路径读写分片） |
+| 广播投递 | logic 空 SessionId 广播走 `ForEach` 逐连接 `SendByCmd`/合批入队，编解码提到循环外只做一次 |
 | 连接生命周期指标 | 平均时长 + P50/P95/P99（滑动窗口） |
 
 ### 鉴权与安全
@@ -137,17 +137,18 @@
    1. ✅ 自描述 ID，不建 etcd session 表 —— 表无真实消费方，且有写放大 / 残留清理代价
    2. ✅ 编入 config `serverId`（与 etcd 注册 instanceID 同一标识），解析结果可直接查 etcd 取地址
    3. ✅ 格式 `conn_{serverID}_{UnixNano}_{counter}`，解析**从右取两段**（末段序号、次末段时间戳均为纯数字），serverID 含下划线也能正确还原
-   4. ✅ serverID 为空（测试/工具进程）保持旧格式 `conn_{ts}_{counter}`，解析返回空 —— 零破坏兼容
+   4. ✅ serverID 为空（测试/工具进程）保持旧格式 `conn_{ts}_{counter}` —— 零破坏兼容
    5. ✅ 跨 zone 映射存储延后到 P3-2 有真实消费方再定（届时可能需要 zone 维度，本格式与解析仍可复用）
 
    **分阶段**：
-   - 阶段 1：connection 包 ID 生成嵌入网关身份 + `ParseSessionGateway` 解析函数 + 网关构造时注入 serverID + 测试（跨网关不重号 / 含下划线 serverID / 旧格式兼容）
+   - 阶段 1：connection 包 ID 生成嵌入网关身份 + 网关构造时注入 serverID + 测试（跨网关不重号 / 旧格式兼容）；解析函数随历史包袱清理删除（零消费方），待 P3-2 有真实消费方再实现
    - 阶段 2：README / architecture 文档约定（格式、解析、定位流程）
    - 阶段 3（延后，随 P3-2）：跨 zone 真实消费方出现后再定映射存储
 
-   **验收**：两台不同 serverID 网关生成的 ID 必不相同；解析函数往返一致；旧格式解析返回空不 panic；全仓门禁绿。
+   **验收**：两台不同 serverID 网关生成的 ID 必不相同；旧格式生成不 panic；全仓门禁绿。
 
-   - 已完成：阶段 1（`53fc974` connection ID 嵌入网关身份 + `ParseSessionGateway` + 5 组测试）→ 阶段 2（README §9.2 / architecture §4.6 文档约定）
+   - 已完成：阶段 1（`53fc974` connection ID 嵌入网关身份 + 5 组测试）→ 阶段 2（README §9.2 / architecture §4.6 文档约定）
+   - 清理记录：`ParseSessionGateway` 解析函数六仓零生产消费方，随历史包袱删除（生成侧保留），待 P3-2 出现真实消费方再按文档规则实现
    - 待做：阶段 3（跨 zone 映射存储，延后随 P3-2 有真实消费方再定）
 
 2. **多 Zone 支持**

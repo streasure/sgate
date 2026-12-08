@@ -3,7 +3,6 @@ package logiclink
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"io"
 	"net"
 	"sync"
@@ -307,74 +306,5 @@ func TestStreamBroadcastUDPBypassesCoalescer(t *testing.T) {
 	}
 	if frames := cc.snapshot(); len(frames) != 0 {
 		t.Errorf("已关联会话不得落 WS, frames=%d", len(frames))
-	}
-}
-
-// TestSendToClientRoutesByCmd SendToClient 按 cmd 分流：
-// 号段内已关联走 UDP，号段外走 WS。
-func TestSendToClientRoutesByCmd(t *testing.T) {
-	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "")
-	cc := &redirectCaptureConn{}
-	sid := gw.cm.AddConnection(cc, "user-1", false)
-	spy := &udpDownlinkSpy{}
-	gw.cm.GetConnection(sid).SetUDPDownlink(spy)
-
-	if _, err := srv.SendToClient(context.Background(), &protoGw.SendToClientReq{
-		SessionId: sid, Cmd: testUDPCmd, Data: []byte("to-udp"),
-	}); err != nil {
-		t.Fatalf("SendToClient(udp): %v", err)
-	}
-	if spy.callCount() != 1 {
-		t.Fatalf("SendUDP calls = %d, want 1", spy.callCount())
-	}
-	if got := spy.lastFrame(t); got.Cmd != testUDPCmd || string(got.Data) != "to-udp" {
-		t.Errorf("udp frame cmd=%d data=%q, want cmd %d to-udp", got.Cmd, got.Data, testUDPCmd)
-	}
-	if frames := cc.snapshot(); len(frames) != 0 {
-		t.Errorf("号段内不得落 WS, frames=%d", len(frames))
-	}
-
-	if _, err := srv.SendToClient(context.Background(), &protoGw.SendToClientReq{
-		SessionId: sid, Cmd: 7, Data: []byte("to-ws"),
-	}); err != nil {
-		t.Fatalf("SendToClient(ws): %v", err)
-	}
-	if spy.callCount() != 1 {
-		t.Errorf("号段外不得调 SendUDP, calls=%d", spy.callCount())
-	}
-	frames := cc.snapshot()
-	if len(frames) != 1 {
-		t.Fatalf("ws frames = %d, want 1", len(frames))
-	}
-	if got := decodeClientFrame(t, frames[0]); got.Cmd != 7 || string(got.Data) != "to-ws" {
-		t.Errorf("ws frame cmd=%d data=%q, want cmd 7 to-ws", got.Cmd, got.Data)
-	}
-}
-
-// TestSendToClientFallbackOnDownlinkError 下行 UDP 通道报错 → SendByCmd
-// 回落 WS，消息不丢（降级不丢是硬要求）。
-func TestSendToClientFallbackOnDownlinkError(t *testing.T) {
-	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "")
-	cc := &redirectCaptureConn{}
-	sid := gw.cm.AddConnection(cc, "user-1", false)
-	spy := &udpDownlinkSpy{err: errors.New("stale association")}
-	gw.cm.GetConnection(sid).SetUDPDownlink(spy)
-
-	if _, err := srv.SendToClient(context.Background(), &protoGw.SendToClientReq{
-		SessionId: sid, Cmd: testUDPCmd, Data: []byte("must-not-lose"),
-	}); err != nil {
-		t.Fatalf("SendToClient 应回落成功: %v", err)
-	}
-	if spy.callCount() != 1 {
-		t.Fatalf("SendUDP calls = %d, want 1", spy.callCount())
-	}
-	frames := cc.snapshot()
-	if len(frames) != 1 {
-		t.Fatalf("ws frames = %d, want 1 (UDP 失败必须回落)", len(frames))
-	}
-	if got := decodeClientFrame(t, frames[0]); got.Cmd != testUDPCmd {
-		t.Errorf("回落 frame cmd=%d, want %d", got.Cmd, testUDPCmd)
 	}
 }

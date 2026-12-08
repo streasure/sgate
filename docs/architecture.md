@@ -88,7 +88,7 @@ transport ──→ dataplane ◄── logiclink
 | 监控 | monitor.go | `/stats`、配置热更新 |
 | 过载保护 | overload.go | `OverloadProtector`、CPU 阈值、`dropOnOverload` 拦截 |
 | 完整性 | integrity.go | `MessageIntegrity`（时间戳、按 connectionID 分 16 片去重，防全局锁串行化热路径） |
-| 连接管理 | connection.go / manager.go / group.go / sharded_map.go / coalescer.go | Connection、ConnectionManager、分组、分片 Map、写合并器、session ID 生成/解析 |
+| 连接管理 | connection.go / manager.go / sharded_map.go / coalescer.go | Connection、ConnectionManager、分片 Map、写合并器、session ID 生成 |
 | 传输回调 | transport_runtime.go | `transport.Runtime` 实现（准入/注册/帧回调/关闭钩子） |
 | 消费方接口 | iface.go | `LogicClientProvider`、`LogicLink`、`LogicLinkPool`、`UDPDownlink` |
 | UDP 关联 | udp_*.go | assoc/uplink/send/reject/handlers |
@@ -334,19 +334,21 @@ Client → CmdLoginGate(1000001) LoginGateReq（LoginGate 走捷径，不经 pip
 
 生成：connection.GenerateConnectionID（唯一入口，addConnection 调用）
       NewEngine 构造时 dataplane.SetSessionGatewayID(cfg.ServerID) 注入一次
-定位：connection.ParseSessionGateway(id) 解析出 serverID
+定位：消费方按「解析规则」取出 serverID
       → 现有 etcd 服务发现 {belong}/SERVER_TYPE_SGATE:{zone}/{serverId} 取地址
 ```
 
 **原理**：路由信息不放外部登记表，而是"信封上直接写收件部门"——表会过期、要心跳续租、崩溃后残留要等租约超时清理，且 etcd 定位是低频服务注册、扛不住百万级会话随连接频繁增删的写放大；写在 ID 里随会话同生共死，天然一致、零维护。
 
-**解析规则**：从右取两段纯数字（`counter`、`UnixNano`），其余部分即 `serverID`——`serverID` 含下划线或以数字结尾均可正确还原。旧格式（无 `serverID` 段）或非法输入返回 `""`，不 panic。
+**解析规则**：从右取两段纯数字（`counter`、`UnixNano`），其余部分即 `serverID`——`serverID` 含下划线或以数字结尾均可正确还原。
 
 **兼容**：`serverID` 为空（测试/工具进程）时 `SetSessionGatewayID` 存空串，生成退化为旧格式 `conn_{UnixNano}_{counter}`，零破坏。
 
+**解析函数暂缺（历史包袱清理）**：原 `ParseSessionGateway`/`isASCIIDigits` 六仓零生产消费方（消费方盘点见下），已随清理删除；生成侧 `formatSessionID` 保留。待 P3-2 出现真实跨 zone 消费方时按上述规则实现。
+
 **为什么不建 etcd 表（决策记录）**：消费方盘点——logic 推送靠 flip 模式内存 `sessions` 表（单 zone 已解决）、loginserver 踢人靠 Redis 三键索引 `sess:conn:{sgateId}:{connId}`（已有），etcd 建表无真实消费方；"网关重启需客户端重连"是 TCP 连接本性，属 P3-3 滚动升级，本项不解决也不声称解决。跨 zone 映射存储延后到 P3-2 有真实消费方再定（届时本格式与解析仍可复用）。
 
-**测试**：`dataplane/session_id_test.go`（跨网关不重号、进程内 1000 条唯一、含下划线/数字结尾 serverID 往返、旧格式与非法输入返回空、未设置退化旧格式）。
+**测试**：`dataplane/session_id_test.go`（跨网关不重号、进程内 1000 条唯一、未设置退化旧格式）。
 
 ---
 

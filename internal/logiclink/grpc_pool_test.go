@@ -111,49 +111,6 @@ func TestKickIPAuthAndDispatch(t *testing.T) {
 	}
 }
 
-func TestConnectionLookupErrors(t *testing.T) {
-	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "sekrit")
-
-	if _, err := srv.connection(""); err == nil {
-		t.Fatal("empty session must error")
-	}
-	if _, err := srv.connection("nope"); err == nil {
-		t.Fatal("missing session must error")
-	}
-
-	// CloseSession / KickSession 不存在会话（KickSession 需带 token 才到达会话查找）
-	if _, err := srv.CloseSession(context.Background(), &protoGw.CloseSessionReq{SessionId: "x"}); err == nil {
-		t.Fatal("CloseSession missing must error")
-	}
-	if _, err := srv.KickSession(tokenCtx("sekrit"), &protoGw.KickSessionReq{SessionId: "x"}); err == nil {
-		t.Fatal("KickSession missing must error")
-	}
-}
-
-func TestBroadcastEmptyGroupFails(t *testing.T) {
-	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "")
-	// 空 groupID → failed=1，totalSent=0 → 整体失败
-	if _, err := srv.Broadcast(context.Background(), &protoGw.BroadcastReq{
-		GroupId: []string{""},
-		Cmd:     1,
-		Data:    []byte("x"),
-	}); err == nil {
-		t.Fatal("broadcast empty group must fail")
-	}
-}
-
-func TestEncodePushMessage(t *testing.T) {
-	data, err := encodePushMessage(42, []byte("hi"))
-	if err != nil {
-		t.Fatalf("encode: %v", err)
-	}
-	if len(data) == 0 {
-		t.Fatal("empty frame")
-	}
-}
-
 // ---- pool ----
 
 func TestPoolAttachLifecycle(t *testing.T) {

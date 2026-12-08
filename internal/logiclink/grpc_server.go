@@ -4,11 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
-	"sync"
-	"sync/atomic"
 	"time"
-
-	"github.com/streasure/sgate/internal/dataplane"
 
 	protoGw "github.com/streasure/protocol/gateway"
 	"github.com/streasure/util/tlog"
@@ -18,13 +14,11 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
-// GRPCServer gRPC 服务端，处理逻辑服的流式推送和 RPC 请求
+// GRPCServer gRPC 服务端，处理逻辑服的流式推送和 Kick RPC
 type GRPCServer struct {
 	protoGw.UnimplementedGatewayStreamServer
-	protoGw.UnimplementedGatewayServer
 	protoGw.UnimplementedKickServiceServer
 	gateway   GatewayInterface
 	pool      *LogicClientPool // flip 模式：logic 主动拨入时的附着池
@@ -73,46 +67,6 @@ func (s *GRPCServer) handleLogicStream(meta protoGw.LogicStreamMeta, stream prot
 	return nil
 }
 
-// connection 根据会话 ID 获取客户端连接
-func (s *GRPCServer) connection(sessionID string) (*dataplane.Connection, error) {
-	if sessionID == "" {
-		return nil, fmt.Errorf("session_id is required")
-	}
-	conn := s.gateway.GetConnectionManager().GetConnection(sessionID)
-	if conn == nil {
-		return nil, fmt.Errorf("session %q not found", sessionID)
-	}
-	return conn, nil
-}
-
-// CloseSession 关闭指定会话的客户端连接
-func (s *GRPCServer) CloseSession(_ context.Context, req *protoGw.CloseSessionReq) (*protoGw.CloseSessionAck, error) {
-	conn, err := s.connection(req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.Close(); err != nil {
-		return nil, err
-	}
-	return &protoGw.CloseSessionAck{}, nil
-}
-
-// KickSession 踢出会话，强制关闭客户端连接
-func (s *GRPCServer) KickSession(ctx context.Context, req *protoGw.KickSessionReq) (*protoGw.KickSessionAck, error) {
-	// 与 KickAccounts/KickIP 同口径：Kick 系 RPC 一律经 x-internal-token 鉴权
-	if !kickTokenOK(ctx, s.kickToken) {
-		return nil, errKickUnauthenticated
-	}
-	conn, err := s.connection(req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.Close(); err != nil {
-		return nil, err
-	}
-	return &protoGw.KickSessionAck{}, nil
-}
-
 // KickAccounts 按登录账号批量踢本地连接（loginserver 单向 Kick 模型）
 func (s *GRPCServer) KickAccounts(ctx context.Context, req *protoGw.KickAccountsRequest) (*protoGw.KickAccountsResponse, error) {
 	if !kickTokenOK(ctx, s.kickToken) {
@@ -129,198 +83,6 @@ func (s *GRPCServer) KickIP(ctx context.Context, req *protoGw.KickIPRequest) (*p
 	}
 	n := s.gateway.KickByIP(req.GetIp(), req.GetReason())
 	return &protoGw.KickIPResponse{KickedCount: int32(n)}, nil
-}
-
-// SendToClient 向指定会话推送消息
-func (s *GRPCServer) SendToClient(_ context.Context, req *protoGw.SendToClientReq) (*protoGw.SendToClientAck, error) {
-	conn, err := s.connection(req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	data, err := encodePushMessage(req.GetCmd(), req.GetData())
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.SendByCmd(req.GetCmd(), data); err != nil {
-		return nil, err
-	}
-	s.gateway.AddPushedToClient(1)
-	return &protoGw.SendToClientAck{}, nil
-}
-
-// Broadcast 向指定分组广播消息
-func (s *GRPCServer) Broadcast(ctx context.Context, req *protoGw.BroadcastReq) (*protoGw.BroadcastAck, error) {
-	var totalSent, totalFailed int
-	for _, groupID := range req.GetGroupId() {
-		sent, failed := s.broadcastGroup(ctx, groupID, req.GetCmd(), req.GetData())
-		totalSent += sent
-		totalFailed += failed
-	}
-	if totalSent == 0 && totalFailed > 0 {
-		return nil, fmt.Errorf("broadcast failed: all %d sessions unreachable", totalFailed)
-	}
-	if totalFailed > 0 {
-		tlog.Warn(ctx, "broadcast partial success sent=%d failed=%d", totalSent, totalFailed)
-	}
-	return &protoGw.BroadcastAck{}, nil
-}
-
-// BroadcastAll 向所有客户端广播消息。
-// 百万连接时同步遍历会阻塞 gRPC handler 数秒：先快照再分片并发 Send
-// （Send 内部走 AsyncWrite，真正写盘在 gnet loop；并发只加速遍历与入队）。
-// 返回时仅保证「已分发」，不等待全部写盘完成（与 SendToClient 语义一致）。
-func (s *GRPCServer) BroadcastAll(ctx context.Context, req *protoGw.BroadcastAllReq) (*protoGw.BroadcastAllAck, error) {
-	data, err := encodePushMessage(req.GetCmd(), req.GetData())
-	if err != nil {
-		return nil, err
-	}
-	// 快照：避免长时间持有分片锁
-	var matched []*dataplane.Connection
-	s.gateway.GetConnectionManager().ForEach(func(conn *dataplane.Connection) bool {
-		if conn.GetState() == dataplane.StateForward {
-			matched = append(matched, conn)
-		}
-		return true
-	})
-	if len(matched) == 0 {
-		return &protoGw.BroadcastAllAck{}, nil
-	}
-	sent, failed, firstErr := sendToConnections(req.GetCmd(), matched, data)
-	s.gateway.AddPushedToClient(sent)
-	if failed > 0 {
-		tlog.Warn(ctx, "broadcast all partial sent=%d failed=%d total=%d", sent, failed, len(matched))
-		if firstErr != nil {
-			return nil, firstErr
-		}
-	}
-	return &protoGw.BroadcastAllAck{}, nil
-}
-
-// sendToConnections 分片并发入队（pattern 同 maintenance.kickConnectionsAsync，32 worker）。
-// Send 内部走 AsyncWrite，真正写盘在 gnet loop；并发只加速遍历与入队。
-// cmd 用于 SendByCmd 号段分流（唯一判定点在 dataplane.SendByCmd，此处不写条件）。
-// 返回成功/失败计数与首个错误；调用方返回时仅保证「已分发」，不等待全部写盘完成。
-func sendToConnections(cmd int32, conns []*dataplane.Connection, data []byte) (sent, failed int64, firstErr error) {
-	if len(conns) == 0 {
-		return 0, 0, nil
-	}
-	var sentN, failedN atomic.Int64
-	var errP atomic.Pointer[error]
-	var wg sync.WaitGroup
-	const workers = 32
-	total := len(conns)
-	chunkSize := (total + workers - 1) / workers
-	for w := range workers {
-		lo := w * chunkSize
-		if lo >= total {
-			break
-		}
-		hi := min(lo+chunkSize, total)
-		chunk := conns[lo:hi]
-		wg.Go(func() {
-			for _, conn := range chunk {
-				if err := conn.SendByCmd(cmd, data); err != nil {
-					failedN.Add(1)
-					errP.CompareAndSwap(nil, &err)
-				} else {
-					sentN.Add(1)
-				}
-			}
-		})
-	}
-	wg.Wait()
-	if e := errP.Load(); e != nil {
-		firstErr = *e
-	}
-	return sentN.Load(), failedN.Load(), firstErr
-}
-
-// JoinGroup 将会话加入指定分组
-func (s *GRPCServer) JoinGroup(_ context.Context, req *protoGw.JoinGroupReq) (*protoGw.JoinGroupAck, error) {
-	conn, err := s.connection(req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	serverID := conn.GetServerID()
-	userUUID := conn.GetUserUUID()
-	counts := make([]int32, len(req.GetGroupId()))
-	for i, groupID := range req.GetGroupId() {
-		s.gateway.GetConnectionManager().AddUserToGroup(groupID, serverID, userUUID)
-		counts[i] = int32(s.gateway.GetConnectionManager().GetGroupMemberCount(groupID))
-	}
-	return &protoGw.JoinGroupAck{Code: 0, MemberCount: counts}, nil
-}
-
-// LeaveGroup 将会话移出指定分组
-func (s *GRPCServer) LeaveGroup(_ context.Context, req *protoGw.LeaveGroupReq) (*protoGw.LeaveGroupAck, error) {
-	conn, err := s.connection(req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	serverID := conn.GetServerID()
-	userUUID := conn.GetUserUUID()
-	counts := make([]int32, len(req.GetGroupId()))
-	for i, groupID := range req.GetGroupId() {
-		s.gateway.GetConnectionManager().RemoveUserFromGroup(groupID, serverID, userUUID)
-		counts[i] = int32(s.gateway.GetConnectionManager().GetGroupMemberCount(groupID))
-	}
-	return &protoGw.LeaveGroupAck{Code: 0, MemberCount: counts}, nil
-}
-
-// GetGroupInfo 获取分组信息，包括成员数量和会话列表
-func (s *GRPCServer) GetGroupInfo(_ context.Context, req *protoGw.GetGroupInfoReq) (*protoGw.GetGroupInfoAck, error) {
-	cm := s.gateway.GetConnectionManager()
-	return &protoGw.GetGroupInfoAck{
-		GroupId:     req.GetGroupId(),
-		MemberCount: int32(cm.GetGroupMemberCount(req.GetGroupId())),
-		SessionIds:  cm.GetGroupSessions(req.GetGroupId()),
-	}, nil
-}
-
-// broadcastGroup 向指定分组的所有成员推送消息
-func (s *GRPCServer) broadcastGroup(ctx context.Context, groupID string, cmd int32, data []byte) (sent int, failed int) {
-	if groupID == "" {
-		return 0, 1
-	}
-	cm := s.gateway.GetConnectionManager()
-	sessions := cm.GetGroupSessions(groupID)
-	// 编码提到循环外：cmd/data 全组相同，逐成员重复 Marshal 是 O(组员数) 次冗余编码。
-	msg, encodeErr := encodePushMessage(cmd, data)
-	if encodeErr != nil {
-		tlog.Warn(ctx, "group push: encode failed groupID=%s error=%v", groupID, encodeErr)
-		return 0, len(sessions)
-	}
-	// 快照解析：session → conn，消失的会话计为失败（与并发发送解耦）
-	conns := make([]*dataplane.Connection, 0, len(sessions))
-	for _, sessionID := range sessions {
-		conn := cm.GetConnection(sessionID)
-		if conn == nil {
-			failed++
-			tlog.Warn(ctx, "group push: session disappeared groupID=%s sessionID=%s", groupID, sessionID)
-			continue
-		}
-		conns = append(conns, conn)
-	}
-	// 分片并发入队（同 BroadcastAll / kickConnectionsAsync）
-	sent64, failed64, firstErr := sendToConnections(cmd, conns, msg)
-	s.gateway.AddPushedToClient(sent64)
-	sent, failed = int(sent64), failed+int(failed64)
-	if firstErr != nil {
-		tlog.Warn(ctx, "group push: send failed groupID=%s error=%v", groupID, firstErr)
-	}
-	if failed > 0 {
-		tlog.Warn(ctx, "group push completed with failures groupID=%s total=%d sent=%d failed=%d", groupID, len(sessions), sent, failed)
-	}
-	return sent, failed
-}
-
-// encodePushMessage 编码推送消息为字节流
-func encodePushMessage(cmd int32, data []byte) ([]byte, error) {
-	msg, err := proto.Marshal(&protoGw.MessageFrame{Cmd: cmd, Body: data})
-	if err != nil {
-		return nil, fmt.Errorf("marshal push message: %w", err)
-	}
-	return msg, nil
 }
 
 // KickService 鉴权：x-internal-token metadata 常量时间比较；
@@ -365,10 +127,9 @@ func StartGRPCServer(gw GatewayInterface, pool *LogicClientPool, port string, ma
 			}),
 		),
 	)
-	tlog.Info(context.Background(), "registering GatewayService")
+	tlog.Info(context.Background(), "registering gRPC services")
 	grpcService := NewGRPCServer(gw, pool, kickToken)
 	protoGw.RegisterGatewayStreamServer(server, grpcService)
-	protoGw.RegisterGatewayServer(server, grpcService)
 	protoGw.RegisterKickServiceServer(server, grpcService)
 
 	if err := server.Start(); err != nil {

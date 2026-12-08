@@ -64,20 +64,21 @@ func TestRemoveConnection_Idempotent(t *testing.T) {
 	}
 }
 
-// TestUpdateConnectionUserUUID_CleansOrphanServerUserKey 验证换绑清理旧 serverUser 键。
-func TestUpdateConnectionUserUUID_CleansOrphanServerUserKey(t *testing.T) {
+// TestUpdateConnectionUserUUID_RebindsUserConnection 验证换绑后旧 userUUID
+// 反向索引被清理、新键指向本连接（compare-and-delete：仍指向本连接才删）。
+func TestUpdateConnectionUserUUID_RebindsUserConnection(t *testing.T) {
 	cm := NewConnectionManager(0, 0)
 	connID := cm.AddConnection(mockConn{}, "temp", false)
 	cm.UpdateConnectionUserUUID(connID, "old-user")
-	if _, ok := cm.serverUserConnections.Load(serverUserKey{userUUID: "old-user"}); !ok {
-		t.Fatal("old serverUser key should exist after first bind")
+	if id, ok := cm.GetUserConnection("old-user"); !ok || id != connID {
+		t.Fatalf("old-user -> %q/%v, want %q/true", id, ok, connID)
 	}
 	cm.UpdateConnectionUserUUID(connID, "new-user")
-	if _, ok := cm.serverUserConnections.Load(serverUserKey{userUUID: "old-user"}); ok {
-		t.Fatal("old serverUser key should be removed after rebinding")
+	if _, ok := cm.GetUserConnection("old-user"); ok {
+		t.Fatal("old userUUID index should be removed after rebinding")
 	}
-	if _, ok := cm.serverUserConnections.Load(serverUserKey{userUUID: "new-user"}); !ok {
-		t.Fatal("new serverUser key should exist")
+	if id, ok := cm.GetUserConnection("new-user"); !ok || id != connID {
+		t.Fatalf("new-user -> %q/%v, want %q/true", id, ok, connID)
 	}
 }
 

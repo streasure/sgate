@@ -202,11 +202,11 @@ logic  PushReliable(sessionID, cmd, data)
 
 session ID 由网关生成，格式 **`conn_{serverID}_{UnixNano}_{counter}`**——把网关身份直接编进 ID，像"信封上直接写收件部门"：
 
-- **定位**：`connection.ParseSessionGateway(id)` 解析出 `serverID` → 走**现有** etcd 服务发现取网关地址——零新增状态、零登记表（表会过期、要心跳续租、崩溃残留要清理；写在 ID 里随会话同生共死）
+- **定位**：ID 内嵌 `serverID`，消费方按需解析即可走**现有** etcd 服务发现取网关地址——零新增状态、零登记表（表会过期、要心跳续租、崩溃残留要清理；写在 ID 里随会话同生共死）
 - **顺带根治跨网关重号**：`counter` 进程内自增，跨网关唯一性由 `serverID` 段保证
-- **兼容**：`serverID` 为空（测试进程）退化为旧格式，解析返回空串不 panic
+- **兼容**：`serverID` 为空（测试进程）退化为旧格式
 
-不建 etcd session 表的原因：消费方盘点后确认无真实需求（logic 推送靠 flip 内存表、loginserver 踢人靠 Redis 三键索引），且百万会话随连接频繁增删对 etcd 是写放大。详见 [§9.2](#92-自描述-session-id跨网关定位)。
+不建 etcd session 表的原因：消费方盘点后确认无真实需求（logic 推送靠 flip 内存表、loginserver 踢人靠 Redis 三键索引），且百万会话随连接频繁增删对 etcd 是写放大。解析函数待 P3-2 出现真实跨 zone 消费方再实现（当前零消费方，见 [§9.2](#92-自描述-session-id跨网关定位)）。
 
 ### 1.8 高吞吐并发设计
 
@@ -217,7 +217,6 @@ session ID 由网关生成，格式 **`conn_{serverID}_{UnixNano}_{counter}`**�
 | **`StreamBatch` 合帧** | 多条 StreamData 打包进单个 gRPC 帧，摊薄每条消息的系统调用与头开销（固定开启，无配置） |
 | **分片写合并 ShardedWriteCoalescer** | 下行短时间内多条推送合并为一次系统调用；`batchPush=true` 再叠加 `PushBatch` 应用层合帧 |
 | **分片连接表 ShardedMap** | 按 sessionID 查连接是热路径，单把锁会成瓶颈；分片后读几乎无锁 |
-| **分片并发广播** | `BroadcastAll` 先快照再 32 worker 分片投递，百万连接广播不阻塞 gRPC handler |
 | **同步 pipeline（默认）** | A/B 实测同步 498K/s > 异步 482K/s（异步另有队列丢弃），按 connectionID 哈希的异步 worker 仅作可选 |
 | **uperf 软上限** | 启动最先应用 GOGC=300 / GOMEMLIMIT=80% 总内存，业务组件分配大内存前先定 GC 策略 |
 
@@ -830,12 +829,12 @@ Get-Process -Name gateway,logic1_tcp,logic1_ws,logic2_tcp,logic2_ws,bench1_tcp,b
 
 session ID 由网关生成，格式 **`conn_{serverID}_{UnixNano}_{counter}`**——网关身份（config `serverId`，与 etcd 注册的 instanceID 同一标识）直接编在 ID 里：
 
-- **定位**：`connection.ParseSessionGateway(sessionID)` 解析出 `serverID`，再走现有 etcd 服务发现（`{belong}/SERVER_TYPE_SGATE:{zone}/{serverId}`）取网关地址——**零新增状态、零外部登记表**（路由信息写在"信封"上，随会话同生共死：不过期、不需心跳续租、不需清理）
+- **定位**：ID 内嵌 `serverID`，消费方按需解析出 `serverID` 再走现有 etcd 服务发现（`{belong}/SERVER_TYPE_SGATE:{zone}/{serverId}`）取网关地址——**零新增状态、零外部登记表**（路由信息写在"信封"上，随会话同生共死：不过期、不需心跳续租、不需清理）
 - **解析规则**：从右取两段纯数字（`counter`、`UnixNano`），其余部分即 `serverID`——因此 `serverID` 含下划线或以数字结尾也能正确还原
 - **全局唯一**：`counter` 是进程内自增，跨网关唯一性由 `serverID` 段保证（没有该段时，两台网关在相同时钟读数下会发重号，logic 的 sessions 表会把消息送到错误网关）
-- **兼容**：`serverID` 为空（测试/工具进程）时退化为旧格式 `conn_{UnixNano}_{counter}`，`ParseSessionGateway` 返回空串不 panic
+- **兼容**：`serverID` 为空（测试/工具进程）时退化为旧格式 `conn_{UnixNano}_{counter}`
 
-消费方：logic 推送靠 flip 模式内存表、loginserver 踢人靠 Redis 三键索引，均已覆盖单 zone 场景；本约定服务跨 zone / 跨服战（P3-2、P3-4）的定位需求。详见 [architecture §4.6](docs/architecture.md#46-自描述-session-id跨网关定位)。
+消费方：logic 推送靠 flip 模式内存表、loginserver 踢人靠 Redis 三键索引，均已覆盖单 zone 场景；本约定服务跨 zone / 跨服战（P3-2、P3-4）的定位需求。**解析函数当前零消费方，已随历史包袱清理删除**（生成侧 `formatSessionID` 保留），待 P3-2 出现真实跨 zone 消费方再按上述规则实现。详见 [architecture §4.6](docs/architecture.md#46-自描述-session-id跨网关定位)。
 
 ---
 
@@ -903,7 +902,7 @@ internal/dataplane/       数据面（package dataplane）
   overload.go              过载保护（CPU 采样 + dropOnOverload 拦截）
   integrity.go             消息完整性（时间戳/去重，按连接分 16 片）
   connection.go / manager.go  客户端连接对象 / ConnectionManager（分片存储）
-  group.go / sharded_map.go   连接分组 / 分片并发 Map
+  sharded_map.go         分片并发 Map
   coalescer.go             分片写合并器（批量推送优化）
   websocket.go / wsconn.go / ws_frame.go  WS 会话对象与帧编码
   transport_runtime.go     transport.Runtime 实现（准入/注册/帧回调/关闭钩子）
