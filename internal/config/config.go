@@ -81,7 +81,7 @@ type MonitoringConfig struct {
 	DisableMetricsLog bool `yaml:"disableMetricsLog"`
 	// DisableTracer 关闭内部 Tracer（每消息 span/属性采样）。
 	// 关闭后消息管道走超级快速路径（跳过安全链/过滤器链的追踪分支），热路径分配大幅下降。
-	// 仅需日志级排障时开启；压测与生产吞吐场景应为 true。默认 false=开启（兼容旧行为）。
+	// 仅需日志级排障时开启；压测与生产吞吐场景应为 true。默认 false=开启。
 	DisableTracer bool `yaml:"disableTracer"`
 	// DisableWSHeartbeatCheck 关闭 WS 心跳超时清理协程（压测等不需要后台扫描的
 	// 场景，避免与热路径争抢调度；连接不再因心跳超时被回收）。默认 false=启用。
