@@ -433,7 +433,6 @@ sgate **无网关间协同**：多实例为对等部署，每个实例独立承�
 复制 `config/cluster/gateway1.yaml` / `gateway2.yaml`，改 `serverId` 与端口即可。要点：
 
 - `serverId` 集群内**必须唯一**——它同时是 etcd instanceID 和 session ID 的身份段（[§9.2](#92-自描述-session-id跨网关定位)）
-- `security.kickInternalToken` 与 loginserver `sgate.internalToken` 保持一致（空 = 拒绝全部 Kick RPC）
 - `monitoring.pprofAddr` 各实例错开
 
 ---
@@ -563,7 +562,6 @@ etcd key：`/services/{belong}/SERVER_TYPE_SGATE:{zone}/{instanceId}`，lease TT
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enabled` | bool | `false`（gateway.yaml 显式 `true`） | 安全链总开关 |
-| `kickInternalToken` | string | `""` | KickService（loginserver→sgate）鉴权 token；空=拒绝全部 Kick RPC。与 loginserver `sgate.internalToken` 一致 |
 | `trustedProxies` | []string | `[]`（不信任任何代理头） | **仅 WebSocket**：握手直连对端命中列表内精确 IP 时从 X-Real-IP / X-Forwarded-For 取真实客户端 IP（仅精确 IP，不支持网段）。TCP 无 HTTP 头不支持 |
 | `rateLimit.enabled` | bool | `false`（gateway.yaml 显式 `true`） | 令牌桶限流 |
 | `rateLimit.maxTokens` | int | `10000` | 每秒令牌数（按 IP/路由）；下扫膝点 ~600K，默认覆盖 NAT 多客户端共享 IP。全局硬顶 = maxTokens×10，路由上限 = maxTokens×4。热更 `POST /admin/ratelimit` |
@@ -1057,7 +1055,7 @@ Windows 临时端口池耗尽——上一轮 TCP 测试的 TIME_WAIT（240s）�
 2. etcd 集群（3 节点）
 3. `loginValidation.enabled: true` + loginserver（封禁/Kick/校验）
 4. 多实例对等部署（`discovery.registerSelf: true`，各自独立 `serverId`/端口），前置 Nginx/HAProxy（反代取真实 IP 仅 WS 支持 `trustedProxies`）
-5. `protection.maxConnections` / `maxConnectionsPerIP` 设上限，`admin.token` 与 `kickInternalToken` 配好
+5. `protection.maxConnections` / `maxConnectionsPerIP` 设上限，`admin.token` 配好
 6. 配置 `monitoring.pprofAddr`、告警 Webhook，日志接入采集
 
 ---

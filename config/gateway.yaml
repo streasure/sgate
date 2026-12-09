@@ -40,9 +40,6 @@ protection:
 
 security:
   enabled: true
-  # KickService（loginserver→sgate 单向踢人 RPC）鉴权 token；空=拒绝全部 Kick RPC。
-  # 与 loginserver sgate.internalToken 保持一致。
-  kickInternalToken: "loginserver-sgate-internal"
   # 反向代理信任列表（仅精确 IP，不支持网段）。仅对 WebSocket 生效：握手时直连对端命中
   # 则从 X-Real-IP / X-Forwarded-For 解析真实客户端 IP（更新 RemoteHost 与
   # per-IP 计数）。TCP 无 HTTP 头无法传递，反代场景请用 WS。

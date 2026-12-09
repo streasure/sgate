@@ -197,7 +197,7 @@ loginserver --(gRPC Kick, 单向)-->  sgate               # 踢人执行
 | --- | --- | --- |
 | sgate → loginserver | `ValidateLoginToken` | LoginGate 过门校验；携带 `sgate_id/conn_id/client_ip` 写 Redis 踢人路由索引（TTL 24h）；封禁在此拦截 |
 | sgate → loginserver | `BatchValidateLoginTokens` | 周期安全网（`loginValidation.batchInterval`），MGET 预取合并回源 |
-| loginserver → sgate | `KickIP` / `KickAccounts` | 经 etcd `SGATE:{zone}` 发现实例、`x-internal-token` 鉴权；封禁权威在 loginserver MySQL，sgate 纯执行器、失败不回滚 |
+| loginserver → sgate | `KickIP` / `KickAccounts` | 经 etcd `SGATE:{zone}` 发现实例（内网可达性由系统设置层网段限制收口）；封禁权威在 loginserver MySQL，sgate 纯执行器、失败不回滚 |
 
 ### 5.2 目录骨架
 

@@ -202,16 +202,13 @@ type FilterItemConfig struct {
 	Config map[string]any `yaml:"config"`
 }
 
-// SecurityConfig 安全防护配置（白名单/黑名单/限流/熔断/Kick RPC 鉴权/反代信任）
+// SecurityConfig 安全防护配置（白名单/黑名单/限流/熔断/反代信任）
 type SecurityConfig struct {
-	Enabled   bool     `yaml:"enabled"`
-	Whitelist []string `yaml:"whitelist"`
-	Blacklist []string `yaml:"blacklist"`
-	// KickInternalToken KickService（loginserver→sgate 单向踢人 RPC）鉴权 token；
-	// 空=拒绝全部 Kick RPC。与 loginserver sgate.internalToken 保持一致。
-	KickInternalToken string               `yaml:"kickInternalToken"`
-	RateLimit         RateLimitConfig      `yaml:"rateLimit"`
-	CircuitBreaker    CircuitBreakerConfig `yaml:"circuitBreaker"`
+	Enabled        bool                 `yaml:"enabled"`
+	Whitelist      []string             `yaml:"whitelist"`
+	Blacklist      []string             `yaml:"blacklist"`
+	RateLimit      RateLimitConfig      `yaml:"rateLimit"`
+	CircuitBreaker CircuitBreakerConfig `yaml:"circuitBreaker"`
 	// TrustedProxies 反向代理信任列表（仅精确 IP，不支持网段）。仅对 WebSocket 生效：
 	// 握手时若直连对端命中此列表，则从 X-Real-IP / X-Forwarded-For 解析真实
 	// 客户端 IP 并更新连接（RemoteHost + per-IP 计数重键）。TCP 无 HTTP 头

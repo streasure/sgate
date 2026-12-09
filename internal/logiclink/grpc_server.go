@@ -2,7 +2,6 @@ package logiclink
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -20,17 +18,15 @@ import (
 type GRPCServer struct {
 	protoGw.UnimplementedGatewayStreamServer
 	protoGw.UnimplementedKickServiceServer
-	gateway   GatewayInterface
-	pool      *LogicClientPool // flip 模式：logic 主动拨入时的附着池
-	kickToken string           // KickService 鉴权 token（空=拒绝全部 Kick RPC）
+	gateway GatewayInterface
+	pool    *LogicClientPool // flip 模式：logic 主动拨入时的附着池
 }
 
 // NewGRPCServer 创建 gRPC 服务端实例
-func NewGRPCServer(gateway GatewayInterface, pool *LogicClientPool, kickToken string) *GRPCServer {
+func NewGRPCServer(gateway GatewayInterface, pool *LogicClientPool) *GRPCServer {
 	return &GRPCServer{
-		gateway:   gateway,
-		pool:      pool,
-		kickToken: kickToken,
+		gateway: gateway,
+		pool:    pool,
 	}
 }
 
@@ -69,40 +65,21 @@ func (s *GRPCServer) handleLogicStream(meta protoGw.LogicStreamMeta, stream prot
 
 // KickAccounts 按登录账号批量踢本地连接（loginserver 单向 Kick 模型）
 func (s *GRPCServer) KickAccounts(ctx context.Context, req *protoGw.KickAccountsRequest) (*protoGw.KickAccountsResponse, error) {
-	if !kickTokenOK(ctx, s.kickToken) {
-		return nil, errKickUnauthenticated
-	}
 	n := s.gateway.KickByAccounts(req.GetAccountIds(), req.GetReason())
 	return &protoGw.KickAccountsResponse{KickedCount: int32(n)}, nil
 }
 
 // KickIP 按对端 IP 踢本地全部连接（反代场景的源 IP 由 loginserver 解析后下发）
 func (s *GRPCServer) KickIP(ctx context.Context, req *protoGw.KickIPRequest) (*protoGw.KickIPResponse, error) {
-	if !kickTokenOK(ctx, s.kickToken) {
-		return nil, errKickUnauthenticated
-	}
 	n := s.gateway.KickByIP(req.GetIp(), req.GetReason())
 	return &protoGw.KickIPResponse{KickedCount: int32(n)}, nil
-}
-
-// KickService 鉴权：x-internal-token metadata 常量时间比较；
-// 未配置 token 时拒绝全部 Kick RPC（默认关闭）。
-var errKickUnauthenticated = status.Error(codes.Unauthenticated, "token required")
-
-func kickTokenOK(ctx context.Context, expected string) bool {
-	if expected == "" {
-		return false
-	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	got := md.Get("x-internal-token")
-	return len(got) > 0 && subtle.ConstantTimeCompare([]byte(got[0]), []byte(expected)) == 1
 }
 
 // StartGRPCServer 启动 gRPC 服务器，监听指定端口。
 // keepalive：logic 作为拨出侧以 30s 间隔发送 keepalive ping，
 // 服务端 EnforcementPolicy 必须放宽到 10s 以内，否则会被 GOAWAY 断开；
 // ServerParameters 让本侧也能主动探测拨出方失联。
-func StartGRPCServer(gw GatewayInterface, pool *LogicClientPool, port string, maxMsgSize int, windowSize int, kickToken string) (*ugrpc.Server, error) {
+func StartGRPCServer(gw GatewayInterface, pool *LogicClientPool, port string, maxMsgSize int, windowSize int) (*ugrpc.Server, error) {
 	if maxMsgSize <= 0 {
 		maxMsgSize = 4 * 1024 * 1024
 	}
@@ -128,7 +105,7 @@ func StartGRPCServer(gw GatewayInterface, pool *LogicClientPool, port string, ma
 		),
 	)
 	tlog.Info(context.Background(), "registering gRPC services")
-	grpcService := NewGRPCServer(gw, pool, kickToken)
+	grpcService := NewGRPCServer(gw, pool)
 	protoGw.RegisterGatewayStreamServer(server, grpcService)
 	protoGw.RegisterKickServiceServer(server, grpcService)
 

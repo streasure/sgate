@@ -25,7 +25,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | LogoutGate | `1000003/1000004`，断连无推送 + JWT Revoke |
-| KickService 执行器 | loginserver 单向下发 KickAccounts/KickIP（x-internal-token 鉴权），sgate 无封禁存储 |
+| KickService 执行器 | loginserver 单向下发 KickAccounts/KickIP（内网网段限制收口），sgate 无封禁存储 |
 | LoginGate 封禁拦截 | 经 loginserver ValidateLoginToken（ACL 快照含 ban 表），失败 401 |
 | BatchValidate 周期安全网 | `loginValidation.batchInterval`（默认 60s）批量重校验在线会话，踢 mid-login 竞态/TTL 过期失效会话 |
 | JWT | jti 持久化到 Connection，接入 logout Revoke |

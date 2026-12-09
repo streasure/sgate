@@ -7,7 +7,6 @@ import (
 	protoGw "github.com/streasure/protocol/gateway"
 	"github.com/streasure/sgate/internal/config"
 	"github.com/streasure/sgate/internal/dataplane"
-	"google.golang.org/grpc/metadata"
 )
 
 // grpcFakeGateway 带真实 ConnectionManager + Kick 计数的 gateway stub。
@@ -48,34 +47,11 @@ func (f *grpcFakeGateway) KickByIP(ip, reason string) int {
 	return 1
 }
 
-func tokenCtx(token string) context.Context {
-	if token == "" {
-		return context.Background()
-	}
-	return metadata.NewIncomingContext(context.Background(),
-		metadata.Pairs("x-internal-token", token))
-}
-
-func TestKickAccountsAuthAndDispatch(t *testing.T) {
+func TestKickAccountsDispatch(t *testing.T) {
 	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "sekrit")
+	srv := NewGRPCServer(gw, nil)
 
-	// 无 token → Unauthenticated
-	if _, err := srv.KickAccounts(context.Background(), &protoGw.KickAccountsRequest{
-		AccountIds: []string{"acc1"},
-	}); err == nil {
-		t.Fatal("KickAccounts without token must fail")
-	}
-
-	// 错 token
-	if _, err := srv.KickAccounts(tokenCtx("bad"), &protoGw.KickAccountsRequest{
-		AccountIds: []string{"acc1"},
-	}); err == nil {
-		t.Fatal("KickAccounts with wrong token must fail")
-	}
-
-	// 正确 token → 调用 gateway
-	ack, err := srv.KickAccounts(tokenCtx("sekrit"), &protoGw.KickAccountsRequest{
+	ack, err := srv.KickAccounts(context.Background(), &protoGw.KickAccountsRequest{
 		AccountIds: []string{"acc1", "acc2"},
 		Reason:     "ban",
 	})
@@ -90,14 +66,11 @@ func TestKickAccountsAuthAndDispatch(t *testing.T) {
 	}
 }
 
-func TestKickIPAuthAndDispatch(t *testing.T) {
+func TestKickIPDispatch(t *testing.T) {
 	gw := newGRPCFakeGateway()
-	srv := NewGRPCServer(gw, nil, "sekrit")
+	srv := NewGRPCServer(gw, nil)
 
-	if _, err := srv.KickIP(context.Background(), &protoGw.KickIPRequest{Ip: "1.2.3.4"}); err == nil {
-		t.Fatal("KickIP without token must fail")
-	}
-	ack, err := srv.KickIP(tokenCtx("sekrit"), &protoGw.KickIPRequest{Ip: "1.2.3.4", Reason: "flood"})
+	ack, err := srv.KickIP(context.Background(), &protoGw.KickIPRequest{Ip: "1.2.3.4", Reason: "flood"})
 	if err != nil {
 		t.Fatalf("KickIP: %v", err)
 	}

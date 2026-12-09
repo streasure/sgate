@@ -113,7 +113,7 @@ func (g *Controller) StartServices() error {
 	grpcPort := fmt.Sprintf(":%d", grpcCfg.Port)
 	tlog.Info(g.ctx, "starting gRPC server port=%s", grpcPort)
 	panicutil.Go(g.ctx, "control.grpcBootstrap", func() {
-		if server, err := logiclink.StartGRPCServer(g, g.logicClientPool, grpcPort, grpcCfg.MaxMessageSize, grpcCfg.WindowSize, cfg.Security.KickInternalToken); err != nil {
+		if server, err := logiclink.StartGRPCServer(g, g.logicClientPool, grpcPort, grpcCfg.MaxMessageSize, grpcCfg.WindowSize); err != nil {
 			tlog.Error(g.ctx, "failed to start gRPC server error=%v", err)
 		} else {
 			g.grpcServerMu.Lock()
