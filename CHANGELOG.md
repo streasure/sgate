@@ -7,6 +7,15 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 
 ### Changed
 
+- 配置文件热更切换到 util 统一机制 `uconfig/reload`：删除自有
+  `configWatcher`（mtime 轮询 + 手写 ticker/stopChan 循环），改为 5s 周期
+  定时经 `config.Load`（与启动同源）整份重拉，内容 `DeepEqual` 未变跳过、
+  加载失败保留旧配置下轮重试（原实现 mtime 记录后失败不重试）；变化仍走
+  `tryEnqueueConfig → handleConfigUpdate` 既有 apply 管线（校验、安全开关
+  拒绝、分级生效均不变），路径回退口径随迁 `resolveConfigPath`，热更循环
+  随 `BeginClose` 停止。触发从「stat mtime」换为「定时 + DeepEqual」：文件
+  未变不 apply 等价，内容变了但 mtime 未变的场景反而兜得住；配置中心
+  watch 与 admin 接口两条触发型不变
 - tlog 配置清理：删除 `config/log/bench.yaml` 的 `stacktrace` 段——
   treasure-slog 已移除该开关，error 及以上日志恒定附加调用堆栈
   （行为写死，不再可配）

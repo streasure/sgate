@@ -24,6 +24,7 @@ import (
 	"github.com/streasure/util/gatewayutil"
 	"github.com/streasure/util/panicutil"
 	"github.com/streasure/util/tlog"
+	"github.com/streasure/util/uconfig/reload"
 	"github.com/streasure/util/udiscovery"
 )
 
@@ -38,7 +39,8 @@ type Engine struct {
 	cfg               atomic.Pointer[config.Config]
 	wsConnections     sync.Map
 	configPath        string
-	res               *component.Resources // 运行时资源容器（组合根注入，组件 Init 写入）
+	reloader          *reload.Reloader[config.Config] // 配置文件定时热更（uconfig/reload，StartBusiness 起、BeginClose 停）
+	res               *component.Resources            // 运行时资源容器（组合根注入，组件 Init 写入）
 	configUpdateChan  chan *config.Config
 	messageIntegrity  *MessageIntegrity
 	tracer            *obs.Tracer
@@ -383,7 +385,7 @@ func (g *Engine) StartBusiness() {
 	if g.configCenter != nil {
 		g.startConfigCenterWatcher()
 	}
-	panicutil.GoLoop(g.ctx, "dataplane.configWatcher", g.configWatcher)
+	g.startConfigReload()
 	// UDP 关联空闲淘汰/过期 token 清扫（空表扫描开销可忽略，不依赖 udp.enabled 状态）
 	panicutil.GoLoop(g.ctx, "dataplane.udpAssocJanitor", g.udpAssocJanitor)
 	panicutil.GoLoop(g.ctx, "dataplane.configUpdate", func() {
@@ -468,57 +470,52 @@ func (g *Engine) tryEnqueueConfig(newCfg *config.Config) {
 	}
 }
 
-func (g *Engine) configWatcher() {
-	// 配置文件路径由构造器传入（组合根传 -conf 实际路径，测试传空串走默认回退）
-	if g.configPath == "" {
-		g.configPath = "config/gateway.yaml"
-	}
-	if _, err := os.Stat(g.configPath); errors.Is(err, fs.ErrNotExist) {
-		altPaths := []string{"config/gateway.yaml", "../config/gateway.yaml", "../../config/gateway.yaml"}
-		found := false
-		for _, path := range altPaths {
-			if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-				g.configPath = path
-				found = true
-				break
-			}
-		}
-		if !found {
-			return
-		}
-	}
+// configReloadInterval 配置文件热更轮询周期：文件改动到生效的响应上界，
+// 与原 mtime 轮询同为 5s（文件未变时 DeepEqual 跳过，不重复 apply）。
+const configReloadInterval = 5 * time.Second
 
-	fileInfo, err := os.Stat(g.configPath)
-	if err != nil {
+// startConfigReload 启动配置文件定时热更（uconfig/reload 组件）：每轮经
+// config.Load（与启动同一入口）整份重拉，内容未变静默跳过、加载失败保留旧
+// 配置下轮重试；变化经 tryEnqueueConfig 投递既有 apply 管线（handleConfigUpdate
+// 校验/安全开关拒绝/分级生效不变）。与原 mtime 轮询的差异：触发从「stat 检测
+// mtime」改为「定时 + DeepEqual」（文件未变不 apply 等价，且内容变了但 mtime
+// 未变的场景也能兜住），加载失败不再依赖 mtime 再变化、下轮自动重试。
+func (g *Engine) startConfigReload() {
+	path := resolveConfigPath(g.configPath)
+	if path == "" {
+		tlog.Error(g.ctx, "config reload disabled: config file not found path=%s", g.configPath)
 		return
 	}
+	r, err := reload.New(reload.Config[config.Config]{
+		Interval: configReloadInterval,
+		Load:     func() (*config.Config, error) { return config.Load(path) },
+		OnSwap:   func(_, new *config.Config) { g.tryEnqueueConfig(new) },
+	})
+	if err != nil {
+		// 首载失败（启动 Load 刚成功过，仅文件在启动后被改坏时发生）：不起
+		// 热更循环，等文件修好后重启进程或由配置中心/admin 路径接管
+		tlog.Error(g.ctx, "config reload start failed path=%s error=%v", path, err)
+		return
+	}
+	g.reloader = r
+	_ = g.reloader.Start() // Start 恒返回 nil（循环经 panicutil.GoLoop 异步起）
+}
 
-	lastModTime := fileInfo.ModTime()
-
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-g.stopChan:
-			return
-		case <-ticker.C:
-			fileInfo, err := os.Stat(g.configPath)
-			if err != nil {
-				continue
-			}
-
-			if fileInfo.ModTime() != lastModTime {
-				lastModTime = fileInfo.ModTime()
-				newCfg, err := config.Load(g.configPath)
-				if err != nil {
-					tlog.Error(g.ctx, "config reload failed path=%s error=%v", g.configPath, err)
-					continue
-				}
-				g.tryEnqueueConfig(newCfg)
-			}
+// resolveConfigPath 解析配置文件实际路径：构造器传入的 -conf 路径优先，
+// 不存在时按原 configWatcher 口径回退常见相对路径；均不存在返回 ""。
+func resolveConfigPath(configPath string) string {
+	if configPath == "" {
+		configPath = "config/gateway.yaml"
+	}
+	if _, err := os.Stat(configPath); !errors.Is(err, fs.ErrNotExist) {
+		return configPath
+	}
+	for _, path := range []string{"config/gateway.yaml", "../config/gateway.yaml", "../../config/gateway.yaml"} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			return path
 		}
 	}
+	return ""
 }
 
 // securityEnableFlags 安全组件启停开关快照。
@@ -731,10 +728,14 @@ func (g *Engine) WSConnectionCount() int {
 // 相位拆分使壳只负责 transport/gRPC 装配，业务半区拆除全部在 Engine 内。
 
 // BeginClose 关闭停止信号通道（幂等：closeOnce 保证 Close 与壳 closeBody
-// 来自不同触发者时也只关闭一次）。
+// 来自不同触发者时也只关闭一次），并同步停止配置热更循环（reload 自持 ctx，
+// 不随 stopChan 停）。
 func (g *Engine) BeginClose() {
 	g.closeOnce.Do(func() {
 		close(g.stopChan)
+		if g.reloader != nil {
+			g.reloader.Destroy()
+		}
 	})
 }
 
