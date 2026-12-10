@@ -26,7 +26,7 @@
 - **gnet Windows 事件循环模型**：Windows 上每连接一个 goroutine（gnet `eventloop_windows.go` 模拟 epoll 所致，非网关代码问题）；Linux（原生 epoll）无此开销，Windows 上仅影响工作集指标，不影响功能。
 - **连接级流控**：`connection.Connection` 上的 `msgCount`/`msgWindowStart` + `CheckAndIncrementMsgRate()` 实现每秒窗口计数，pipeline 处理阶段 2.5 检查；配置 `protection.maxMessagesPerConn`（0=不限制）。
 - **连接生命周期指标**：复用 `obs.LatencyTracker`（滑动窗口 10000 样本），`OnClose` 时记录连接存活时长，`/stats` 返回 `connectionDurationP50Ms`/`P95Ms`/`P99Ms`。
-- **热配置更新**：配置文件定时热更（`uconfig/reload`，5s 周期检测变化）经 `handleConfigUpdate` 动态更新以下参数：
+- **热配置更新**：配置文件定时热更（`uconfig/reload`，10s 周期检测变化）经 `handleConfigUpdate` 动态更新以下参数：
 
 | 参数 | 热更新支持 |
 |------|-----------|

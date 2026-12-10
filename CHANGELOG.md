@@ -8,8 +8,8 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 ### Changed
 
 - 配置文件热更切换到 util 统一机制 `uconfig/reload`：删除自有
-  `configWatcher`（mtime 轮询 + 手写 ticker/stopChan 循环），改为 5s 周期
-  定时经 `config.Load`（与启动同源）整份重拉，内容 `DeepEqual` 未变跳过、
+  `configWatcher`（mtime 轮询 + 手写 ticker/stopChan 循环），改为定时
+  （周期由 util 写死 10s，无配置项）经 `config.Load`（与启动同源）整份重拉，内容 `DeepEqual` 未变跳过、
   加载失败保留旧配置下轮重试（原实现 mtime 记录后失败不重试）；变化仍走
   `tryEnqueueConfig → handleConfigUpdate` 既有 apply 管线（校验、安全开关
   拒绝、分级生效均不变），路径回退口径随迁 `resolveConfigPath`，热更循环

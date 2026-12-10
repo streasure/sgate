@@ -470,11 +470,8 @@ func (g *Engine) tryEnqueueConfig(newCfg *config.Config) {
 	}
 }
 
-// configReloadInterval 配置文件热更轮询周期：文件改动到生效的响应上界，
-// 与原 mtime 轮询同为 5s（文件未变时 DeepEqual 跳过，不重复 apply）。
-const configReloadInterval = 5 * time.Second
-
-// startConfigReload 启动配置文件定时热更（uconfig/reload 组件）：每轮经
+// startConfigReload 启动配置文件定时热更（uconfig/reload 组件，周期由 util
+// 写死 10s、无配置项）：每轮经
 // config.Load（与启动同一入口）整份重拉，内容未变静默跳过、加载失败保留旧
 // 配置下轮重试；变化经 tryEnqueueConfig 投递既有 apply 管线（handleConfigUpdate
 // 校验/安全开关拒绝/分级生效不变）。与原 mtime 轮询的差异：触发从「stat 检测
@@ -487,9 +484,8 @@ func (g *Engine) startConfigReload() {
 		return
 	}
 	r, err := reload.New(reload.Config[config.Config]{
-		Interval: configReloadInterval,
-		Load:     func() (*config.Config, error) { return config.Load(path) },
-		OnSwap:   func(_, new *config.Config) { g.tryEnqueueConfig(new) },
+		Load:   func() (*config.Config, error) { return config.Load(path) },
+		OnSwap: func(_, new *config.Config) { g.tryEnqueueConfig(new) },
 	})
 	if err != nil {
 		// 首载失败（启动 Load 刚成功过，仅文件在启动后被改坏时发生）：不起

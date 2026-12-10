@@ -409,7 +409,7 @@ var _ logiclink.GatewayInterface = (*Controller)(nil)
 ## 7. 配置与热更新
 
 - **冷启动**：`config.Load()` 返回 `*config.Config` → 组合根显式传入各组件构造器与 `control.New(cfg, configPath, res)`（无包级全局态，无 `config.Set`；`res` 为 `component.NewResources()` 创建的资源容器）
-- **热更新**：触发三路——①配置文件定时重载：`uconfig/reload` 组件（util 统一机制，5s 周期调 `config.Load` 与启动同源整份重拉，内容 `DeepEqual` 未变跳过、加载失败保留旧配置下轮重试）→ `tryEnqueueConfig`；②配置中心 watch（etcd 覆盖合并）；③admin 接口——统一投递 `handleConfigUpdate` 队列校验后存入 `Engine` 自持的 `atomic.Pointer` 并应用差异
+- **热更新**：触发三路——①配置文件定时重载：`uconfig/reload` 组件（util 统一机制，周期写死 10s，调 `config.Load` 与启动同源整份重拉，内容 `DeepEqual` 未变跳过、加载失败保留旧配置下轮重试）→ `tryEnqueueConfig`；②配置中心 watch（etcd 覆盖合并）；③admin 接口——统一投递 `handleConfigUpdate` 队列校验后存入 `Engine` 自持的 `atomic.Pointer` 并应用差异
 - **支持热更的参数**：限流阈值、黑名单、过载保护、JWT、灰度、镜像、降级、连接限制、连接级流控
 - **不可热切的开关**：`security/rateLimit/waf/jwtAuth/circuitBreaker` 的 `enabled`（组件与过滤器仅启动时创建，热切会静默 fail-open/fail-stale）——`handleConfigUpdate` 检测到开关变化整单拒绝并告警，要求重启生效；非法配置（含帧缓冲交叉校验 `maxFrameBufSize ≥ maxFrameSize+4`）同样整体拒绝、保留当前配置
 
