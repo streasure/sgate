@@ -7,6 +7,10 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 
 ### Changed
 
+- 适配 util `uconfig/reload` 新 API：`New(load, onSwap)` 直参化（原
+  `Config` 结构体删除）且构造纯化——首载挪到 `Start()`（失败即 Start 失败，
+  `startConfigReload` 的 err 分支从构造期移到 Start，语义等价：文件改坏
+  仍不起热更循环）
 - 配置文件热更切换到 util 统一机制 `uconfig/reload`：删除自有
   `configWatcher`（mtime 轮询 + 手写 ticker/stopChan 循环），改为定时
   （周期由 util 写死 10s，无配置项）经 `config.Load`（与启动同源）整份重拉，内容 `DeepEqual` 未变跳过、

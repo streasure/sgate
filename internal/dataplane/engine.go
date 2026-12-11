@@ -483,18 +483,17 @@ func (g *Engine) startConfigReload() {
 		tlog.Error(g.ctx, "config reload disabled: config file not found path=%s", g.configPath)
 		return
 	}
-	r, err := reload.New(reload.Config[config.Config]{
-		Load:   func() (*config.Config, error) { return config.Load(path) },
-		OnSwap: func(_, new *config.Config) { g.tryEnqueueConfig(new) },
-	})
-	if err != nil {
+	r := reload.New(
+		func() (*config.Config, error) { return config.Load(path) },
+		func(_, new *config.Config) { g.tryEnqueueConfig(new) },
+	)
+	if err := r.Start(); err != nil {
 		// 首载失败（启动 Load 刚成功过，仅文件在启动后被改坏时发生）：不起
 		// 热更循环，等文件修好后重启进程或由配置中心/admin 路径接管
 		tlog.Error(g.ctx, "config reload start failed path=%s error=%v", path, err)
 		return
 	}
 	g.reloader = r
-	_ = g.reloader.Start() // Start 恒返回 nil（循环经 panicutil.GoLoop 异步起）
 }
 
 // resolveConfigPath 解析配置文件实际路径：构造器传入的 -conf 路径优先，
