@@ -13,14 +13,9 @@ import (
 	"time"
 
 	protoLogin "github.com/streasure/protocol/loginserver"
-	"github.com/streasure/sgate/internal/admin"
-	"github.com/streasure/sgate/internal/cluster"
 	"github.com/streasure/sgate/internal/component"
 	"github.com/streasure/sgate/internal/config"
 	"github.com/streasure/sgate/internal/obs"
-	"github.com/streasure/sgate/internal/policy"
-	"github.com/streasure/sgate/internal/security"
-	"github.com/streasure/sgate/internal/traffic"
 	"github.com/streasure/util/gatewayutil"
 	"github.com/streasure/util/panicutil"
 	"github.com/streasure/util/tlog"
@@ -40,10 +35,9 @@ type Engine struct {
 	wsConnections     sync.Map
 	configPath        string
 	reloader          *reload.Reloader[config.Config] // 配置文件定时热更（uconfig/reload，StartBusiness 起、BeginClose 停）
-	res               *component.Resources            // 运行时资源容器（组合根注入，组件 Init 写入）
+	res               *component.Resources            // 唯一运行时资源持有点；组件 Init 写入，Engine Init 校验
 	configUpdateChan  chan *config.Config
 	messageIntegrity  *MessageIntegrity
-	tracer            *obs.Tracer
 	serverID          string
 	overloadProtector *OverloadProtector
 	statsServer       *http.Server
@@ -52,37 +46,18 @@ type Engine struct {
 	protection        atomic.Pointer[config.ProtectionConfig] // 热路径无锁读取
 	grpcCfg           atomic.Pointer[config.GRPCConfig]       // 热更新原子替换
 	streamCfg         atomic.Pointer[config.StreamConfig]     // 热更新原子替换
-	// 管理端 HTTP 面（Bearer 鉴权 + 端点注册），经消费方定义的 admin.Backend 回调本实例
-	adminSrv    *admin.Server
-	maintenance *maintenanceState // 切维护状态（serverId/zone → reason）
-	// 安全防护组件
-	whitelistBlacklist *security.WhitelistBlacklist
-	circuitBreakerMgr  *security.CircuitBreakerManager
+	maintenance       *maintenanceState                       // 切维护状态（serverId/zone → reason）
 	// breakerParams 熔断器参数快照：构造/热更时解析一次，
 	// 热路径（每消息两次 getOrCreateBreaker）只做一次原子读，
 	// 避免每消息 cfg.Load + time.ParseDuration。
-	breakerParams  atomic.Pointer[breakerParams]
-	rateLimiter    *security.RateLimiter
-	waf            *security.WAF
-	latencyTracker *obs.LatencyTracker
-	latencySeq     int64 // 延迟采样序号：每 8 条消息取 1 条计时（QPC 为 syscall，见 pipeline）
-
-	// 企业级扩展组件
-	filterChain   *policy.FilterChain         // SPI 过滤器链
-	jwtAuth       *security.JWTAuthFilter     // JWT 鉴权
-	degradation   *traffic.DegradationManager // 降级管理
-	configCenter  cluster.ConfigCenter        // etcd 配置中心
-	otelTracer    *obs.OTelTracer             // 分布式追踪导出
-	alertWebhook  *cluster.AlertWebhook       // 告警 webhook（企业微信/钉钉）
-	canaryFilter  *traffic.CanaryFilter       // 灰度发布
-	trafficMirror *traffic.TrafficMirror      // 流量镜像
+	breakerParams atomic.Pointer[breakerParams]
+	latencySeq    int64 // 延迟采样序号：每 8 条消息取 1 条计时（QPC 为 syscall，见 pipeline）
 
 	// trustedProxies 反向代理信任列表（仅精确 IP）：仅 WS 握手解析 XFF/X-Real-IP 时用。
 	// Init 时从 config.Security.TrustedProxies 解析一次；空列表=不信任任何代理头。
 	trustedProxies []netip.Addr
 
 	// 转发统计计数器（用于极限压测时观测 sgate 转发能力）
-	pipeline                           *MessagePipeline
 	loginSlots                         chan struct{} // 并发登录协程上限（finishLoginGate）
 	connectionsTotal                   atomic.Int64
 	connectionsActive                  atomic.Int64
@@ -254,9 +229,7 @@ func NewEngine(ctx context.Context, cfg *config.Config, configPath string, res *
 	e.grpcCfg.Store(&stored.GRPC)
 	e.streamCfg.Store(&stored.Stream)
 	e.maintenance = newMaintenanceState()
-	e.adminSrv = admin.New(e)
 	e.ctx = ctx
-	e.pipeline = NewMessagePipeline(e)
 	e.loginSlots = make(chan struct{}, 256)
 	e.udpAssoc = newUDPAssocTable()
 
@@ -282,21 +255,9 @@ func (g *Engine) SetLogicPool(p LogicLinkPool) {
 // Init 读取前置组件按 Order 写入的资源容器，完成安全链装配校验。
 func (g *Engine) Init() error {
 	// 前置组件已按 Order 完成 Init 并写入注入的资源容器，此处统一读取。
-	res := g.res
-	g.filterChain = res.FC
-	g.whitelistBlacklist = res.WhitelistBlacklist
-	g.waf = res.WAF
-	g.rateLimiter = res.RateLimiter
-	g.jwtAuth = res.JWTAuth
-	g.circuitBreakerMgr = res.CircuitBreakerMgr
-	g.tracer = res.Tracer
-	g.otelTracer = res.OTelTracer
-	g.latencyTracker = res.LatencyTracker
-	g.canaryFilter = res.CanaryFilter
-	g.trafficMirror = res.TrafficMirror
-	g.degradation = res.Degradation
-	g.configCenter = res.ConfigCenter
-	g.alertWebhook = res.AlertWebhook
+	if g.res == nil {
+		return fmt.Errorf("dataplane: runtime resources are nil")
+	}
 	// 反代信任列表（仅 WS XFF 用；配置已 Validate，此处静默跳过非法项）
 	if cfg := g.cfg.Load(); cfg != nil {
 		for _, s := range cfg.Security.TrustedProxies {
@@ -317,23 +278,23 @@ func (g *Engine) Init() error {
 // 说明组件未装配（漏 Add/顺序错位），运行期安全链会静默放行（fail-open）。
 // 此处 fail-fast，拒绝带残缺安全链的启动。
 func (g *Engine) validateSecurityWiring(cfg *config.Config) error {
-	if cfg.Security.Enabled && g.whitelistBlacklist == nil {
+	if cfg.Security.Enabled && g.res.WhitelistBlacklist == nil {
 		return fmt.Errorf("security.enabled=true but whitelist/blacklist resource is nil (security component not wired)")
 	}
-	if cfg.Security.RateLimit.Enabled && g.rateLimiter == nil {
+	if cfg.Security.RateLimit.Enabled && g.res.RateLimiter == nil {
 		return fmt.Errorf("security.rateLimit.enabled=true but rate limiter resource is nil (security component not wired)")
 	}
-	if cfg.WAF.Enabled && g.waf == nil {
+	if cfg.WAF.Enabled && g.res.WAF == nil {
 		return fmt.Errorf("waf.enabled=true but WAF resource is nil (security component not wired)")
 	}
-	if cfg.Security.CircuitBreaker.Enabled && g.circuitBreakerMgr == nil {
+	if cfg.Security.CircuitBreaker.Enabled && g.res.CircuitBreakerMgr == nil {
 		return fmt.Errorf("security.circuitBreaker.enabled=true but circuit breaker resource is nil (security component not wired)")
 	}
-	if cfg.JWTAuth.Enabled && g.jwtAuth == nil {
+	if cfg.JWTAuth.Enabled && g.res.JWTAuth == nil {
 		return fmt.Errorf("jwtAuth.enabled=true but JWT auth resource is nil (security component not wired)")
 	}
 	if cfg.FilterChain.Enabled && len(cfg.FilterChain.Filters) > 0 {
-		if g.filterChain == nil || g.filterChain.Len() == 0 {
+		if g.res.FC == nil || g.res.FC.Len() == 0 {
 			return fmt.Errorf("filterChain.enabled=true with %d filters configured but filter chain is empty", len(cfg.FilterChain.Filters))
 		}
 	}
@@ -382,7 +343,7 @@ func (g *Engine) StartBusiness() {
 		g.connectionManager.StartConnectionChecker(connIdleTimeout, connCheckInterval)
 	}
 
-	if g.configCenter != nil {
+	if g.res.ConfigCenter != nil {
 		g.startConfigCenterWatcher()
 	}
 	g.startConfigReload()
@@ -561,7 +522,7 @@ func (g *Engine) handleConfigUpdate(newCfg *config.Config) {
 	g.cfg.Store(newCfg)
 	g.breakerParams.Store(breakerParamsFrom(newCfg))
 	// 动态更新限流阈值（无需重启）
-	if g.rateLimiter != nil && newCfg.Security.RateLimit.Enabled {
+	if g.res.RateLimiter != nil && newCfg.Security.RateLimit.Enabled {
 		refresh := time.Second
 		if d := gatewayutil.ParseDurationDefault(newCfg.Security.RateLimit.TokenRefresh, 0); d > 0 {
 			refresh = d
@@ -570,26 +531,26 @@ func (g *Engine) handleConfigUpdate(newCfg *config.Config) {
 		if tokens <= 0 {
 			tokens = config.DefaultRateLimitMaxTokens
 		}
-		g.rateLimiter.UpdateRate(tokens, refresh)
+		g.res.RateLimiter.UpdateRate(tokens, refresh)
 		// Set*(0) 恢复默认派生值，配置改回 0 也能热更生效。
-		g.rateLimiter.SetRouteMaxTokens(newCfg.Security.RateLimit.RouteMaxTokens)
-		g.rateLimiter.SetGlobalMaxTokens(newCfg.Security.RateLimit.GlobalMaxTokens)
+		g.res.RateLimiter.SetRouteMaxTokens(newCfg.Security.RateLimit.RouteMaxTokens)
+		g.res.RateLimiter.SetGlobalMaxTokens(newCfg.Security.RateLimit.GlobalMaxTokens)
 		tlog.Info(g.ctx, "rate limiter updated maxTokens=%d refresh=%v routeMax=%d globalMax=%d",
 			tokens, refresh, newCfg.Security.RateLimit.RouteMaxTokens, newCfg.Security.RateLimit.GlobalMaxTokens)
 	}
 
 	// 动态更新白名单/黑名单（原子替换，避免清空-重填中间态）
-	if g.whitelistBlacklist != nil {
+	if g.res.WhitelistBlacklist != nil {
 		if newCfg.Security.Enabled {
-			g.whitelistBlacklist.ReplaceWhitelist(newCfg.Security.Whitelist)
-			g.whitelistBlacklist.ReplaceBlacklist(newCfg.Security.Blacklist)
+			g.res.WhitelistBlacklist.ReplaceWhitelist(newCfg.Security.Whitelist)
+			g.res.WhitelistBlacklist.ReplaceBlacklist(newCfg.Security.Blacklist)
 			tlog.Info(g.ctx, "whitelist/blacklist updated whitelist=%d blacklist=%d",
 				len(newCfg.Security.Whitelist),
 				len(newCfg.Security.Blacklist))
 		} else {
 			// 关闭安全链时清空残留列表，避免 fail-stale 继续拦截
-			g.whitelistBlacklist.ReplaceWhitelist(nil)
-			g.whitelistBlacklist.ReplaceBlacklist(nil)
+			g.res.WhitelistBlacklist.ReplaceWhitelist(nil)
+			g.res.WhitelistBlacklist.ReplaceBlacklist(nil)
 			tlog.Info(g.ctx, "security disabled, whitelist/blacklist cleared")
 		}
 	}
@@ -607,35 +568,35 @@ func (g *Engine) handleConfigUpdate(newCfg *config.Config) {
 	g.streamCfg.Store(&newCfg.Stream)
 
 	// 动态更新 JWT 密钥（拒绝空 secret：空键可伪造任意令牌）
-	if g.jwtAuth != nil && newCfg.JWTAuth.Enabled {
+	if g.res.JWTAuth != nil && newCfg.JWTAuth.Enabled {
 		if newCfg.JWTAuth.Secret == "" {
 			tlog.Warn(g.ctx, "jwt secret update rejected: empty secret")
 		} else {
-			g.jwtAuth.UpdateSecret(newCfg.JWTAuth.Secret)
+			g.res.JWTAuth.UpdateSecret(newCfg.JWTAuth.Secret)
 			tlog.Info(g.ctx, "jwt secret updated")
 		}
 	}
 
 	// 动态更新灰度规则
-	if g.canaryFilter != nil && newCfg.Canary.Enabled {
-		g.canaryFilter.UpdateConfig(newCfg.Canary)
+	if g.res.CanaryFilter != nil && newCfg.Canary.Enabled {
+		g.res.CanaryFilter.UpdateConfig(newCfg.Canary)
 		tlog.Info(g.ctx, "canary config updated percent=%d", newCfg.Canary.Percent)
 	}
 
 	// 动态更新流量镜像比例：只热更 percent —— enabled/targetAddr 决定发送端
 	// 连接，随组件装配一次性生效，与运行态不一致时告警（否则"改了没生效"不可见）
-	if g.trafficMirror != nil && newCfg.TrafficMirror.Enabled {
-		g.trafficMirror.UpdatePercent(newCfg.TrafficMirror.Percent)
+	if g.res.TrafficMirror != nil && newCfg.TrafficMirror.Enabled {
+		g.res.TrafficMirror.UpdatePercent(newCfg.TrafficMirror.Percent)
 		tlog.Info(g.ctx, "traffic mirror updated percent=%d", newCfg.TrafficMirror.Percent)
-	} else if running := g.trafficMirror != nil; running != newCfg.TrafficMirror.Enabled {
+	} else if running := g.res.TrafficMirror != nil; running != newCfg.TrafficMirror.Enabled {
 		tlog.Warn(g.ctx, "trafficMirror.enabled not hot-applied, restart required running=%v configured=%v",
 			running, newCfg.TrafficMirror.Enabled)
 	}
 
 	// 动态更新降级规则
-	if g.degradation != nil && newCfg.Degradation.Enabled {
+	if g.res.Degradation != nil && newCfg.Degradation.Enabled {
 		for _, rc := range newCfg.Degradation.Rules {
-			g.degradation.AddRule(rc)
+			g.res.Degradation.AddRule(rc)
 		}
 		tlog.Info(g.ctx, "degradation rules updated count=%d", len(newCfg.Degradation.Rules))
 	}

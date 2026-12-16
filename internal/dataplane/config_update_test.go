@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/streasure/sgate/internal/component"
 	"github.com/streasure/sgate/internal/config"
 )
 
@@ -12,6 +13,7 @@ func newConfigUpdateTestGateway(cfg *config.Config) *Engine {
 	g := &Engine{
 		ctx:               context.Background(),
 		connectionManager: NewConnectionManager(0, 0),
+		res:               component.NewResources(),
 	}
 	g.cfg.Store(cfg)
 	return g

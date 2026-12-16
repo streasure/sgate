@@ -122,8 +122,8 @@ func (g *Engine) handleLoginGate(c gnet.Conn, connectionID string, message *prot
 		protoGw.PutClientMessage(message)
 		return gnet.None
 	}
-	if g.rateLimiter != nil {
-		if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", g.clientIPFor(connectionID, c.RemoteAddr())) {
+	if g.res.RateLimiter != nil {
+		if !g.res.RateLimiter.AllowGlobal() || !g.res.RateLimiter.Allow("ip", g.clientIPFor(connectionID, c.RemoteAddr())) {
 			g.messagesDroppedRateLimit.Add(1)
 			ack := &protoGw.LoginGateAck{Code: 429, Message: "rate limited", SessionId: connectionID}
 			body, _ := proto.Marshal(ack)

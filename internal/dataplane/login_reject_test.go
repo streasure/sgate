@@ -74,12 +74,12 @@ func TestLoginGate_RateLimited429(t *testing.T) {
 	defer gw.Close()
 
 	// 测试未起 SecurityComponent，直接注入限流器
-	gw.rateLimiter = security.NewRateLimiter(1, time.Hour)
-	gw.rateLimiter.SetDimensionConfig("ip", security.DimensionConfig{
+	gw.res.RateLimiter = security.NewRateLimiter(1, time.Hour)
+	gw.res.RateLimiter.SetDimensionConfig("ip", security.DimensionConfig{
 		MaxTokens: 1, BurstTokens: 1, TokenRefresh: time.Hour,
 	})
 	ip := "127.0.0.1"
-	if !gw.rateLimiter.Allow("ip", ip) {
+	if !gw.res.RateLimiter.Allow("ip", ip) {
 		t.Fatal("setup: first allow should pass")
 	}
 

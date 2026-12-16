@@ -9,7 +9,7 @@ import (
 )
 
 // Resources 运行时资源容器：组合根（main）创建一次并注入全部组件与 Gateway，
-// 组件在 Init（按 Order 顺序执行）写入，Gateway（Order 最后）读取——
+// 组件在 Init（按 Order 顺序执行）写入，Gateway（Order 最后）校验装配，运行期直接取用——
 // 替代旧的 package 级全局量 + 导出 getter。组件之间不互持彼此引用，
 // 只依赖 main 注入的同一容器，仍按 Order 协作。
 // 写入全部发生在 Init 阶段（顺序执行），读取发生在其后，无并发竞争。

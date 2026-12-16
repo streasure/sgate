@@ -76,7 +76,7 @@ func (g *Engine) HandleTCPFrame(c gnet.Conn, connectionID string, data []byte) (
 			connectionID: connectionID,
 			wsConn:       nil,
 		}
-		if !g.pipelineWorkerPool.Submit(task) {
+		if !g.submitPipelineTask(task) {
 			protoGw.PutClientMessage(task.message)
 			putMsgBuf(task.data)
 			pipelineTaskPool.Put(task)
@@ -85,7 +85,7 @@ func (g *Engine) HandleTCPFrame(c gnet.Conn, connectionID string, data []byte) (
 	}
 
 	// 同步路径：直接在 event loop 中处理
-	result := g.pipeline.Process(c, data, message, connectionID)
+	result := g.processMessage(c, data, message, connectionID)
 	protoGw.PutClientMessage(message)
 	if result.Error != nil {
 		if result.ProtoMsg != nil {
@@ -102,14 +102,14 @@ func (g *Engine) HandleTCPFrame(c gnet.Conn, connectionID string, data []byte) (
 // （maxBreakers，防随机 cmd 无界建桶）时返回 nil（调用方需判空）。
 // 参数来自构造/热更时的快照，热路径不做配置解析。
 func (g *Engine) getOrCreateBreaker(route string) *security.CircuitBreaker {
-	if g.circuitBreakerMgr == nil {
+	if g.res.CircuitBreakerMgr == nil {
 		return nil
 	}
 	p := g.breakerParams.Load()
 	if p == nil {
 		return nil
 	}
-	return g.circuitBreakerMgr.GetCircuitBreaker(route, p.failureThreshold, p.successThreshold, p.timeout)
+	return g.res.CircuitBreakerMgr.GetCircuitBreaker(route, p.failureThreshold, p.successThreshold, p.timeout)
 }
 
 // ============================================================================

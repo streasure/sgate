@@ -24,17 +24,17 @@ func (g *Engine) AdminToken() string {
 }
 
 // RateLimitEnabled 实现 admin.Backend：限流器是否启用。
-func (g *Engine) RateLimitEnabled() bool { return g.rateLimiter != nil }
+func (g *Engine) RateLimitEnabled() bool { return g.res.RateLimiter != nil }
 
 // UpdateRateLimit 实现 admin.Backend：应用限流参数并同步现役配置，
 // 返回实际生效值供管理端响应（原 handleAdminRateLimit 业务部分，日志随迁）。
 func (g *Engine) UpdateRateLimit(tokens int, refresh time.Duration, routeMaxTokens, globalMaxTokens int) (admin.RateLimitOutcome, error) {
-	if g.rateLimiter == nil {
+	if g.res.RateLimiter == nil {
 		return admin.RateLimitOutcome{}, admin.ErrRateLimiterDisabled
 	}
-	g.rateLimiter.UpdateRate(tokens, refresh)
-	g.rateLimiter.SetRouteMaxTokens(routeMaxTokens)
-	g.rateLimiter.SetGlobalMaxTokens(globalMaxTokens)
+	g.res.RateLimiter.UpdateRate(tokens, refresh)
+	g.res.RateLimiter.SetRouteMaxTokens(routeMaxTokens)
+	g.res.RateLimiter.SetGlobalMaxTokens(globalMaxTokens)
 
 	// 同步现役配置，避免下次热更/快照回退旧值
 	if cur := g.cfg.Load(); cur != nil {
@@ -62,14 +62,14 @@ func (g *Engine) UpdateRateLimit(tokens int, refresh time.Duration, routeMaxToke
 
 func (g *Engine) revokeConnJWT(conn *Connection) {
 	jti := conn.GetJWTJti()
-	if jti == "" || g.jwtAuth == nil {
+	if jti == "" || g.res.JWTAuth == nil {
 		return
 	}
 	exp := conn.GetJWTExp()
 	if exp <= 0 {
 		exp = time.Now().Unix() + 3600
 	}
-	g.jwtAuth.Revoke(jti, exp)
+	g.res.JWTAuth.Revoke(jti, exp)
 }
 
 // handleLogoutGate 处理客户端登出：撤销 JWT → 通知逻辑服 → 断开，不向客户端再推业务消息。

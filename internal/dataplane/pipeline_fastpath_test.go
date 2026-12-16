@@ -37,7 +37,7 @@ func TestPipelineFastPathSkippedWhenFilterChainNonEmpty(t *testing.T) {
 	filter := &countingAbortFilter{}
 	fc := policy.NewFilterChain()
 	fc.AddFilter(filter)
-	gw.filterChain = fc
+	gw.res.FC = fc
 
 	connID := gw.connectionManager.AddConnection(&kickMockConn{}, "real-user", false)
 	gw.connectionManager.SetConnectionServerID(connID, "logic:zone:1")
@@ -48,7 +48,7 @@ func TestPipelineFastPathSkippedWhenFilterChainNonEmpty(t *testing.T) {
 	connObj.SetCachedLogicClient(fakeLogicClient{})
 
 	msg := &protoGw.StreamData{Cmd: 1100010, Data: []byte("x"), SeqId: 1}
-	res := gw.pipeline.Process(&kickMockConn{}, msg.Data, msg, connID)
+	res := gw.processMessage(&kickMockConn{}, msg.Data, msg, connID)
 
 	if got := filter.calls.Load(); got != 1 {
 		t.Fatalf("filter calls = %d, want 1 (fast path must not skip non-empty filter chain)", got)
@@ -65,7 +65,7 @@ func TestPipelineFastPathSkippedWhenFilterChainNonEmpty(t *testing.T) {
 // （不调用过滤器，直接转发）。
 func TestPipelineFastPathEmptyChainStillFast(t *testing.T) {
 	gw := newTestEngine(minimalConfig())
-	gw.filterChain = policy.NewFilterChain() // 空链
+	gw.res.FC = policy.NewFilterChain() // 空链
 
 	connID := gw.connectionManager.AddConnection(&kickMockConn{}, "real-user", false)
 	gw.connectionManager.SetConnectionServerID(connID, "logic:zone:1")
@@ -76,7 +76,7 @@ func TestPipelineFastPathEmptyChainStillFast(t *testing.T) {
 	connObj.SetCachedLogicClient(fakeLogicClient{})
 
 	msg := &protoGw.StreamData{Cmd: 1100010, Data: []byte("x"), SeqId: 1}
-	res := gw.pipeline.Process(&kickMockConn{}, msg.Data, msg, connID)
+	res := gw.processMessage(&kickMockConn{}, msg.Data, msg, connID)
 
 	if res.Action != gnet.None {
 		t.Fatalf("action = %v, want gnet.None", res.Action)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	json "github.com/bytedance/sonic"
+	"github.com/streasure/sgate/internal/admin"
 	"github.com/streasure/sgate/internal/config"
 	"github.com/streasure/sgate/internal/obs"
 	"github.com/streasure/util/panicutil"
@@ -172,15 +173,15 @@ func (g *Engine) StartStatsServer(addr string) {
 			UDPSweptWSSurviving:     g.udpAssocSweptWSSurviving.Load(),
 			UDPUnassociatedDrops:    g.udpAssocUnassociatedDrops.Load(),
 		}
-		if g.waf != nil {
-			stats.WAFBlocked = g.waf.GetBlockedCount()
+		if g.res.WAF != nil {
+			stats.WAFBlocked = g.res.WAF.GetBlockedCount()
 		}
-		if g.trafficMirror != nil {
-			stats.MirrorForwarded, stats.MirrorDropped = g.trafficMirror.Stats()
-			stats.MirrorFailed = g.trafficMirror.SendFailed()
+		if g.res.TrafficMirror != nil {
+			stats.MirrorForwarded, stats.MirrorDropped = g.res.TrafficMirror.Stats()
+			stats.MirrorFailed = g.res.TrafficMirror.SendFailed()
 		}
-		if g.latencyTracker != nil {
-			latStats := g.latencyTracker.GetStats()
+		if g.res.LatencyTracker != nil {
+			latStats := g.res.LatencyTracker.GetStats()
 			stats.LatencyP50Us = float64(latStats.P50.Nanoseconds()) / 1000.0
 			stats.LatencyP95Us = float64(latStats.P95.Nanoseconds()) / 1000.0
 			stats.LatencyP99Us = float64(latStats.P99.Nanoseconds()) / 1000.0
@@ -208,7 +209,7 @@ func (g *Engine) StartStatsServer(addr string) {
 	mux.HandleFunc("/health", g.ServeHealthHTTP)
 	mux.HandleFunc("/ready", g.ServeHealthHTTP)
 	mux.HandleFunc("/live", g.ServeHealthHTTP)
-	g.adminSrv.Register(mux)
+	admin.New(g).Register(mux)
 	srv := &http.Server{Addr: addr, Handler: mux}
 	g.statsServer = srv
 	panicutil.Go(g.ctx, "dataplane.statsServer", func() {
@@ -382,10 +383,10 @@ func (g *Engine) ServeHealthHTTP(w http.ResponseWriter, r *http.Request) {
 
 // startConfigCenterWatcher 启动配置中心监听并桥接到现有 handleConfigUpdate
 func (g *Engine) startConfigCenterWatcher() {
-	if g.configCenter == nil {
+	if g.res.ConfigCenter == nil {
 		return
 	}
-	ch, err := g.configCenter.Watch(g.ctx)
+	ch, err := g.res.ConfigCenter.Watch(g.ctx)
 	if err != nil {
 		tlog.Error(g.ctx, "config center watch failed error=%v", err)
 		return
@@ -419,7 +420,7 @@ func (g *Engine) startConfigCenterWatcher() {
 				return
 			}
 			tlog.Info(g.ctx, "config updated from config center type=%s",
-				g.configCenter.Type())
+				g.res.ConfigCenter.Type())
 		}
 	})
 }

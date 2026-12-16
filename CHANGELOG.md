@@ -7,6 +7,8 @@ sgate 网关的版本记录。依赖当前一律本地 `replace`，不做 `repla
 
 ### Changed
 
+- sgate 组件直接发布到共享 `Resources`，Engine 校验后直接取用，删除重复资源字段；
+  管理端在 stats mux 注册时装配。同步消息管道改为 Engine 方法，异步工作池不再持有 Engine 字段。
 - 适配 util `uconfig/reload` 新 API：`New(load, onSwap)` 直参化（原
   `Config` 结构体删除）且构造纯化——首载挪到 `Start()`（失败即 Start 失败，
   `startConfigReload` 的 err 分支从构造期移到 Start，语义等价：文件改坏

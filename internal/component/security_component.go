@@ -22,14 +22,6 @@ type SecurityComponent struct {
 	waf config.WAFConfig
 	jwt config.JWTAuthConfig
 
-	// 资源字段包内生命周期管理（Start/Destroy 用），Init 末尾同步写入
-	// 注入的 *Resources 发布给 Gateway，不作为外部通路。
-	whitelistBlacklist *security.WhitelistBlacklist
-	wafInstance        *security.WAF
-	rateLimiter        *security.RateLimiter
-	jwtAuth            *security.JWTAuthFilter
-	circuitBreakerMgr  *security.CircuitBreakerManager
-
 	res *Resources
 }
 
@@ -54,16 +46,17 @@ func (c *SecurityComponent) Init() error {
 	// 组件创建与否由 Enabled 决定，热更新仅调整已创建组件的参数）。
 	// 未启用时不创建，安全链热路径判空即跳过，快速路径判定（pipeline）才可能生效。
 	if c.cfg.Enabled {
-		c.whitelistBlacklist = security.NewWhitelistBlacklist()
+		whitelistBlacklist := security.NewWhitelistBlacklist()
 		for _, ip := range c.cfg.Whitelist {
-			c.whitelistBlacklist.AddToWhitelist(ip)
+			whitelistBlacklist.AddToWhitelist(ip)
 		}
 		for _, ip := range c.cfg.Blacklist {
-			c.whitelistBlacklist.AddToBlacklist(ip)
+			whitelistBlacklist.AddToBlacklist(ip)
 		}
+		c.res.WhitelistBlacklist = whitelistBlacklist
 	}
 	if c.cfg.CircuitBreaker.Enabled {
-		c.circuitBreakerMgr = security.NewCircuitBreakerManager()
+		c.res.CircuitBreakerMgr = security.NewCircuitBreakerManager()
 	}
 
 	// JWT 认证。
@@ -72,8 +65,8 @@ func (c *SecurityComponent) Init() error {
 			// fail-closed：空 secret意味着 HS256 空键可伪造任意令牌
 			return fmt.Errorf("jwtAuth.enabled=true requires jwtAuth.secret")
 		}
-		c.jwtAuth = security.NewJWTAuthFilter(c.jwt)
-		c.res.FC.AddFilter(c.jwtAuth)
+		c.res.JWTAuth = security.NewJWTAuthFilter(c.jwt)
+		c.res.FC.AddFilter(c.res.JWTAuth)
 	}
 
 	// 限流器。
@@ -86,26 +79,19 @@ func (c *SecurityComponent) Init() error {
 		if tokens <= 0 {
 			tokens = config.DefaultRateLimitMaxTokens
 		}
-		c.rateLimiter = security.NewRateLimiter(tokens, refresh)
+		c.res.RateLimiter = security.NewRateLimiter(tokens, refresh)
 		if c.cfg.RateLimit.RouteMaxTokens > 0 {
-			c.rateLimiter.SetRouteMaxTokens(c.cfg.RateLimit.RouteMaxTokens)
+			c.res.RateLimiter.SetRouteMaxTokens(c.cfg.RateLimit.RouteMaxTokens)
 		}
 		if c.cfg.RateLimit.GlobalMaxTokens > 0 {
-			c.rateLimiter.SetGlobalMaxTokens(c.cfg.RateLimit.GlobalMaxTokens)
+			c.res.RateLimiter.SetGlobalMaxTokens(c.cfg.RateLimit.GlobalMaxTokens)
 		}
 	}
 
 	// Web 应用防火墙。
 	if c.waf.Enabled {
-		c.wafInstance = security.NewWAF(c.waf)
+		c.res.WAF = security.NewWAF(c.waf)
 	}
-
-	// 发布到注入的资源容器（Gateway Order 最后读取）。
-	c.res.WhitelistBlacklist = c.whitelistBlacklist
-	c.res.WAF = c.wafInstance
-	c.res.RateLimiter = c.rateLimiter
-	c.res.JWTAuth = c.jwtAuth
-	c.res.CircuitBreakerMgr = c.circuitBreakerMgr
 	return nil
 }
 
@@ -121,7 +107,7 @@ func (c *SecurityComponent) Start() error {
 
 func (c *SecurityComponent) Destroy() {
 	tlog.Info(c.ctx, "security component destroying")
-	if c.rateLimiter != nil {
-		c.rateLimiter.Stop()
+	if c.res.RateLimiter != nil {
+		c.res.RateLimiter.Stop()
 	}
 }

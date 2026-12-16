@@ -18,14 +18,11 @@ import (
 
 type ClusterComponent struct {
 	component.BaseComponent
-	ctx          context.Context
-	cfg          config.Config
-	grpcPort     int
-	discovery    *uetcd.Component
-	configCenter clusterPkg.ConfigCenter
-	alertWebhook *clusterPkg.AlertWebhook
-
-	res *Resources
+	ctx       context.Context
+	cfg       config.Config
+	grpcPort  int
+	discovery *uetcd.Component
+	res       *Resources
 }
 
 // NewClusterComponent 创建集群组件：配置与资源容器由组合根（main）显式传入。
@@ -43,14 +40,11 @@ func (c *ClusterComponent) Order() int   { return 400 }
 func (c *ClusterComponent) Init() error {
 	if c.cfg.ConfigCenter.Enabled {
 		// 配置中心后端是 etcd；etcd 默认接入，直接创建
-		c.configCenter = clusterPkg.NewConfigCenter(c.cfg.ConfigCenter, c.cfg.Etcd)
+		c.res.ConfigCenter = clusterPkg.NewConfigCenter(c.cfg.ConfigCenter, c.cfg.Etcd)
 	}
 	if c.cfg.Alert.Enabled {
-		c.alertWebhook = clusterPkg.NewAlertWebhook(c.cfg.Alert)
+		c.res.AlertWebhook = clusterPkg.NewAlertWebhook(c.cfg.Alert)
 	}
-	// 发布到注入的资源容器（Gateway Order 最后读取）。
-	c.res.ConfigCenter = c.configCenter
-	c.res.AlertWebhook = c.alertWebhook
 	return nil
 }
 
@@ -114,7 +108,7 @@ func (c *ClusterComponent) Destroy() {
 	if c.discovery != nil {
 		c.discovery.Destroy()
 	}
-	if c.configCenter != nil {
-		c.configCenter.Stop()
+	if c.res.ConfigCenter != nil {
+		c.res.ConfigCenter.Stop()
 	}
 }

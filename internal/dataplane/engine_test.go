@@ -79,9 +79,6 @@ func TestNewEngineAppliesDefaultsAndStoresCopy(t *testing.T) {
 	if gw.GetServerID() != "gateway-test" {
 		t.Errorf("GetServerID = %q", gw.GetServerID())
 	}
-	if gw.pipeline == nil {
-		t.Error("pipeline not initialized")
-	}
 	if gw.connectionManager == nil {
 		t.Error("connectionManager not initialized")
 	}

@@ -78,8 +78,8 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 			protoGw.PutClientMessage(message)
 			return ackErr
 		}
-		if g.rateLimiter != nil {
-			if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", g.clientIPFor(connectionID, wsConn.Conn.RemoteAddr())) {
+		if g.res.RateLimiter != nil {
+			if !g.res.RateLimiter.AllowGlobal() || !g.res.RateLimiter.Allow("ip", g.clientIPFor(connectionID, wsConn.Conn.RemoteAddr())) {
 				g.messagesDroppedRateLimit.Add(1)
 				ackErr := g.sendWebSocketLoginAck(wsConn, connectionID, message.SeqId, 429, "rate limited", "")
 				protoGw.PutClientMessage(message)
@@ -135,7 +135,7 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 			connectionID: connectionID,
 			wsConn:       wsConn,
 		}
-		if !g.pipelineWorkerPool.Submit(task) {
+		if !g.submitPipelineTask(task) {
 			protoGw.PutClientMessage(task.message)
 			putMsgBuf(task.data)
 			pipelineTaskPool.Put(task)
@@ -143,7 +143,7 @@ func (g *Engine) HandleWSData(wsConn *WebSocketConnection, payload []byte) error
 		return nil
 	}
 
-	result := g.pipeline.Process(wsConn.Conn, payload, message, connectionID)
+	result := g.processMessage(wsConn.Conn, payload, message, connectionID)
 	protoGw.PutClientMessage(message)
 	if result.Error != nil {
 		if result.ProtoMsg != nil {

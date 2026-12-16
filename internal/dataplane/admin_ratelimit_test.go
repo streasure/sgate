@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/streasure/sgate/internal/admin"
 	"github.com/streasure/sgate/internal/security"
 )
 
 // adminServe 经 admin.Server 注册后的 mux 分发请求（覆盖方法校验 + Bearer 鉴权 + 业务 handler）。
 func adminServe(gw *Engine, rec *httptest.ResponseRecorder, req *http.Request) {
 	mux := http.NewServeMux()
-	gw.adminSrv.Register(mux)
+	admin.New(gw).Register(mux)
 	mux.ServeHTTP(rec, req)
 }
 
@@ -22,7 +23,7 @@ func adminServe(gw *Engine, rec *httptest.ResponseRecorder, req *http.Request) {
 func TestAdminRateLimitAuth(t *testing.T) {
 	gw := newTestEngine(minimalConfig())
 	defer gw.Close()
-	gw.rateLimiter = security.NewRateLimiter(100, time.Second)
+	gw.res.RateLimiter = security.NewRateLimiter(100, time.Second)
 
 	req := httptest.NewRequest(http.MethodPost, "/admin/ratelimit", bytes.NewReader([]byte(`{}`)))
 	rr := httptest.NewRecorder()
@@ -36,7 +37,7 @@ func TestAdminRateLimitAuth(t *testing.T) {
 func TestAdminRateLimitApply(t *testing.T) {
 	gw := newTestEngine(maintenanceConfig()) // Admin.Token=secret
 	defer gw.Close()
-	gw.rateLimiter = security.NewRateLimiter(100, time.Second)
+	gw.res.RateLimiter = security.NewRateLimiter(100, time.Second)
 
 	body := `{"maxTokens":5000,"tokenRefresh":"2s","routeMaxTokens":20000,"globalMaxTokens":50000}`
 	req := httptest.NewRequest(http.MethodPost, "/admin/ratelimit", bytes.NewReader([]byte(body)))
@@ -53,10 +54,10 @@ func TestAdminRateLimitApply(t *testing.T) {
 	if resp["maxTokens"] != float64(5000) {
 		t.Fatalf("maxTokens = %v, want 5000", resp["maxTokens"])
 	}
-	if got := gw.rateLimiter.GetDimensionConfig("ip").MaxTokens; got != 5000 {
+	if got := gw.res.RateLimiter.GetDimensionConfig("ip").MaxTokens; got != 5000 {
 		t.Fatalf("ip MaxTokens = %d, want 5000", got)
 	}
-	if got := gw.rateLimiter.GetDimensionConfig("route").MaxTokens; got != 20000 {
+	if got := gw.res.RateLimiter.GetDimensionConfig("route").MaxTokens; got != 20000 {
 		t.Fatalf("route MaxTokens = %d, want 20000", got)
 	}
 }
@@ -65,7 +66,7 @@ func TestAdminRateLimitApply(t *testing.T) {
 func TestAdminRateLimitDisabledRateLimiter(t *testing.T) {
 	gw := newTestEngine(maintenanceConfig())
 	defer gw.Close()
-	gw.rateLimiter = nil
+	gw.res.RateLimiter = nil
 
 	req := httptest.NewRequest(http.MethodPost, "/admin/ratelimit", bytes.NewReader([]byte(`{}`)))
 	req.Header.Set("Authorization", "Bearer secret")

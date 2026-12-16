@@ -67,7 +67,7 @@ func (g *Engine) applyForwardFilters(c gnet.Conn, connObj *Connection, routeKey 
 	// 对象池全套开销，直接构造转发消息。Data 用入站池化缓冲拷贝而非引用——
 	// 与非空链路径最终经 pipeline 阶段5.5 切断别名的结果一致，但省去每消息
 	// 一次 make+copy 分配。UserKey/ClientIp 由 pipeline 阶段5 统一补齐。
-	if g.filterChain == nil || g.filterChain.Len() == 0 {
+	if g.res.FC == nil || g.res.FC.Len() == 0 {
 		msg := protoGw.GetStreamData()
 		msg.SessionId = connectionID
 		msg.Data = append(msg.Data[:0], data...)
@@ -77,7 +77,7 @@ func (g *Engine) applyForwardFilters(c gnet.Conn, connObj *Connection, routeKey 
 	}
 	fcx := g.buildFilterContext(c, connObj, routeKey, data, connectionID, cmd)
 	for phase := policy.PhasePreAuth; phase <= policy.PhaseForward; phase++ {
-		if !g.filterChain.RunByPhase(phase, fcx) {
+		if !g.res.FC.RunByPhase(phase, fcx) {
 			g.messagesDroppedFilterChain.Add(1)
 			putFilterContext(fcx)
 			return nil, false

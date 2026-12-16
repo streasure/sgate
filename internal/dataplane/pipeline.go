@@ -28,17 +28,6 @@ type PipelineResult struct {
 	ProtoMsg *protoGw.StreamData
 }
 
-// MessagePipeline 实现TCP和WebSocket共享的消息处理逻辑。
-// 消除了过载检查、认证、安全链、过滤器链和转发到逻辑层等步骤的代码重复。
-type MessagePipeline struct {
-	gw *Engine
-}
-
-// NewMessagePipeline 创建绑定到指定网关的消息管道。
-func NewMessagePipeline(gw *Engine) *MessagePipeline {
-	return &MessagePipeline{gw: gw}
-}
-
 // 管道拒绝路径的哨兵错误：热路径上避免 fmt.Errorf 的每消息分配。
 var (
 	errPipelineMissingCmd = errors.New("missing cmd")
@@ -112,8 +101,7 @@ func routeKeyFor(cmd int32) string {
 //
 // 返回PipelineResult。成功时，Result.ProtoMsg包含要转发的消息；
 // 失败时，Result.Error非空，调用方应使用协议特定的方法发送错误响应。
-func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.StreamData, connectionID string) PipelineResult {
-	g := p.gw
+func (g *Engine) processMessage(conn gnet.Conn, data []byte, message *protoGw.StreamData, connectionID string) PipelineResult {
 	protection := g.GetProtection()
 
 	// 安全不变量：入站帧 UserKey 恒为空（DecodeClientMessage 先 Reset，只回填
@@ -213,12 +201,12 @@ func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.
 	// 跳过已认证连接的安全/过滤器链检查。
 	// 注意：JWT 等过滤器挂在 filterChain 上，链非空时绝不可走快速路径，
 	// 否则会绕过 JWT 校验（曾出现仅启用 jwtAuth 时整链被跳过）。
-	securityDisabled := g.whitelistBlacklist == nil &&
-		g.rateLimiter == nil &&
-		g.waf == nil &&
-		g.circuitBreakerMgr == nil &&
+	securityDisabled := g.res.WhitelistBlacklist == nil &&
+		g.res.RateLimiter == nil &&
+		g.res.WAF == nil &&
+		g.res.CircuitBreakerMgr == nil &&
 		!protection.VerifyInbound &&
-		(g.filterChain == nil || g.filterChain.Len() == 0)
+		(g.res.FC == nil || g.res.FC.Len() == 0)
 
 	var remoteIP string
 	var routeKey string
@@ -226,7 +214,7 @@ func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.
 	var protoMsg *protoGw.StreamData
 	filterOK := true
 
-	if securityDisabled && g.tracer == nil && g.degradation == nil {
+	if securityDisabled && g.res.Tracer == nil && g.res.Degradation == nil {
 		// 超级快速路径：无安全检查、无追踪
 		remoteIP = ""
 		protoMsg = protoGw.GetStreamData()
@@ -242,42 +230,42 @@ func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.
 		remoteIP = connObj.RemoteHost()
 
 		// 阶段3：安全链（黑名单 -> 限流 -> WAF -> 熔断器）
-		if g.whitelistBlacklist != nil {
-			if g.whitelistBlacklist.IsInBlacklist(remoteIP) {
+		if g.res.WhitelistBlacklist != nil {
+			if g.res.WhitelistBlacklist.IsInBlacklist(remoteIP) {
 				g.messagesDroppedBlacklist.Add(1)
 				return PipelineResult{Action: gnet.None}
 			}
-			if !g.whitelistBlacklist.WhitelistEmpty() && !g.whitelistBlacklist.IsInWhitelist(remoteIP) {
+			if !g.res.WhitelistBlacklist.WhitelistEmpty() && !g.res.WhitelistBlacklist.IsInWhitelist(remoteIP) {
 				g.messagesDroppedBlacklist.Add(1)
 				return PipelineResult{Action: gnet.None}
 			}
 		}
-		if g.rateLimiter != nil {
+		if g.res.RateLimiter != nil {
 			// 全局硬顶先判（兜底 overload 未运行时的总量控制），再 per-IP/per-route。
-			if !g.rateLimiter.AllowGlobal() {
+			if !g.res.RateLimiter.AllowGlobal() {
 				g.messagesDroppedRateLimit.Add(1)
 				return PipelineResult{Action: gnet.None}
 			}
-			if !g.rateLimiter.Allow("ip", remoteIP) {
+			if !g.res.RateLimiter.Allow("ip", remoteIP) {
 				g.messagesDroppedRateLimit.Add(1)
 				return PipelineResult{Action: gnet.None}
 			}
-			if !g.rateLimiter.Allow("route", routeKey) {
+			if !g.res.RateLimiter.Allow("route", routeKey) {
 				g.messagesDroppedRateLimit.Add(1)
 				return PipelineResult{Action: gnet.None}
 			}
 		}
-		if g.waf != nil {
-			if !g.waf.Inspect(data) {
+		if g.res.WAF != nil {
+			if !g.res.WAF.Inspect(data) {
 				g.messagesDroppedWAF.Add(1)
 				// blockAction=log 仅记录（已由 WAF 内部告警）并放行；drop 才断连
-				if g.waf.ShouldBlock() {
+				if g.res.WAF.ShouldBlock() {
 					return PipelineResult{Action: gnet.Close}
 				}
 				return PipelineResult{Action: gnet.None}
 			}
 		}
-		if g.circuitBreakerMgr != nil {
+		if g.res.CircuitBreakerMgr != nil {
 			if breaker := g.getOrCreateBreaker(routeKey); breaker != nil && !breaker.Allow() {
 				g.messagesDroppedCircuit.Add(1)
 				return PipelineResult{Action: gnet.None}
@@ -296,19 +284,19 @@ func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.
 		}
 
 		// 创建追踪Span用于延迟跟踪
-		if g.tracer != nil {
+		if g.res.Tracer != nil {
 			traceID := obs.GenerateTraceID()
-			span = g.tracer.StartSpan(traceID, "forward", "")
-			g.tracer.AddAttribute(span, "cmd", routeKey)
-			g.tracer.AddAttribute(span, "connectionID", connectionID)
+			span = g.res.Tracer.StartSpan(traceID, "forward", "")
+			g.res.Tracer.AddAttribute(span, "cmd", routeKey)
+			g.res.Tracer.AddAttribute(span, "connectionID", connectionID)
 		}
 
 		// 阶段5：过滤器链（JWT、金丝雀、镜像、OpenTelemetry、降级）
 		// 复用阶段2的 connObj 与阶段3的 routeKey，避免重复查找/重复计算。
 		protoMsg, filterOK = g.applyForwardFilters(conn, connObj, routeKey, message.Data, connectionID, cmd, message.SeqId)
 		if !filterOK {
-			if span != nil && g.tracer != nil {
-				g.tracer.EndSpan(span)
+			if span != nil && g.res.Tracer != nil {
+				g.res.Tracer.EndSpan(span)
 			}
 			return PipelineResult{Action: gnet.None}
 		}
@@ -362,34 +350,34 @@ func (p *MessagePipeline) Process(conn gnet.Conn, data []byte, message *protoGw.
 		tlog.Warn(g.ctx, "client message forward failed sessionID=%s serverID=%s cmd=%d error=%v", connectionID, connObj.GetServerID(), cmd, sendErr)
 		// 转发失败 ≠ 队列满：droppedFull 语义限定 overload 队列满（阶段1），
 		// 此处失败由 messagesFailed / stats.failed 单独暴露，不再污染 droppedTotal。
-		if g.circuitBreakerMgr != nil {
+		if g.res.CircuitBreakerMgr != nil {
 			if breaker := g.getOrCreateBreaker(routeKey); breaker != nil {
 				breaker.RecordFailure()
 			}
 		}
-		if g.degradation != nil {
-			g.degradation.RecordResult(routeKey, true)
+		if g.res.Degradation != nil {
+			g.res.Degradation.RecordResult(routeKey, true)
 		}
 	} else {
 		g.messagesForwarded.Add(1)
 		g.messagesProcessed.Add(1)
-		if g.circuitBreakerMgr != nil {
+		if g.res.CircuitBreakerMgr != nil {
 			if breaker := g.getOrCreateBreaker(routeKey); breaker != nil {
 				breaker.RecordSuccess()
 			}
 		}
-		if g.degradation != nil {
-			g.degradation.RecordResult(routeKey, false)
+		if g.res.Degradation != nil {
+			g.res.Degradation.RecordResult(routeKey, false)
 		}
 	}
 
-	if span != nil && g.tracer != nil {
-		g.tracer.EndSpan(span)
+	if span != nil && g.res.Tracer != nil {
+		g.res.Tracer.EndSpan(span)
 	}
 
 	// 记录管道延迟（不依赖 span/tracer），见 pipelineStart 采样注释。
-	if sampled && g.latencyTracker != nil {
-		g.latencyTracker.Record(time.Duration(obs.MonoNowNs() - pipelineStart))
+	if sampled && g.res.LatencyTracker != nil {
+		g.res.LatencyTracker.Record(time.Duration(obs.MonoNowNs() - pipelineStart))
 	}
 
 	// WebSocket 特定：响应字段注入（SeqId 回填；入站帧 UserKey 恒为空，不回填）
@@ -461,7 +449,7 @@ type pipelineWorker struct {
 type PipelineWorkerPool struct {
 	workers   []pipelineWorker
 	shards    int
-	gw        *Engine
+	ctx       context.Context
 	submitted atomic.Int64
 	dropped   atomic.Int64
 	wg        sync.WaitGroup
@@ -484,45 +472,38 @@ func NewPipelineWorkerPool(gw *Engine, cfg config.PipelineConfig) *PipelineWorke
 	p := &PipelineWorkerPool{
 		workers: make([]pipelineWorker, shards),
 		shards:  shards,
-		gw:      gw,
+		ctx:     context.Background(),
+	}
+	if gw != nil && gw.ctx != nil {
+		p.ctx = gw.ctx
 	}
 
 	perShard := max(queueSize/shards, 1)
 	for i := range shards {
 		p.workers[i].taskCh = make(chan *pipelineTaskData, perShard)
-		p.wg.Go(func() { p.runWorker(i) })
+		p.wg.Go(func() { p.runWorker(i, gw) })
 	}
 
-	tlog.Info(p.logContext(), "pipeline worker pool started shards=%d queueSize=%d perShard=%d", shards, queueSize, perShard)
+	tlog.Info(p.ctx, "pipeline worker pool started shards=%d queueSize=%d perShard=%d", shards, queueSize, perShard)
 	return p
 }
 
-// logContext 返回日志用 context：优先网关生命周期 ctx；
-// gw 缺失（测试直建 pool）或 ctx 未初始化时回退 Background。
-func (p *PipelineWorkerPool) logContext() context.Context {
-	if p.gw != nil && p.gw.ctx != nil {
-		return p.gw.ctx
-	}
-	return context.Background()
-}
-
 // runWorker 是单个 worker goroutine 的主循环。
-func (p *PipelineWorkerPool) runWorker(shard int) {
+func (p *PipelineWorkerPool) runWorker(shard int, g *Engine) {
 	for task := range p.workers[shard].taskCh {
-		p.processMessage(task)
+		g.processPipelineTask(task)
 	}
 }
 
-// processMessage 在 worker goroutine 中执行协议无关的 pipeline 处理（TCP/WebSocket 统一）。
-func (p *PipelineWorkerPool) processMessage(task *pipelineTaskData) {
+// processPipelineTask 在 worker 中执行消息管道并处理协议相关的应答。
+func (g *Engine) processPipelineTask(task *pipelineTaskData) {
 	defer func() {
 		protoGw.PutClientMessage(task.message)
 		putMsgBuf(task.data)
 		pipelineTaskPool.Put(task)
 	}()
 
-	// 统一处理路径（ProcessForWS 已合并到 Process；入站 UserKey 恒为空，无映射更新）
-	result := p.gw.pipeline.Process(task.conn, task.data, task.message, task.connectionID)
+	result := g.processMessage(task.conn, task.data, task.message, task.connectionID)
 
 	if result.Error != nil {
 		if result.ProtoMsg != nil {
@@ -532,7 +513,7 @@ func (p *PipelineWorkerPool) processMessage(task *pipelineTaskData) {
 		if task.isUDP {
 			_ = sendUDPFrame(task.conn, task.udpRemoteAddr, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		} else {
-			_ = p.gw.sendFrameAsync(task.connectionID, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
+			_ = g.sendFrameAsync(task.connectionID, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))
 		}
 	}
 	applyAsyncResult(task.conn, task.wsConn, task.isUDP, task.udpRemoteAddr, result)
@@ -577,12 +558,17 @@ func (p *PipelineWorkerPool) Submit(task *pipelineTaskData) bool {
 		return true
 	default:
 		p.dropped.Add(1)
-		if p.gw != nil {
-			p.gw.messagesDroppedFull.Add(1)
-		}
-		tlog.Warn(p.logContext(), "pipeline worker queue full, task dropped shard=%d connectionID=%s", shard, task.connectionID)
+		tlog.Warn(p.ctx, "pipeline worker queue full, task dropped shard=%d connectionID=%s", shard, task.connectionID)
 		return false
 	}
+}
+
+func (g *Engine) submitPipelineTask(task *pipelineTaskData) bool {
+	if g.pipelineWorkerPool.Submit(task) {
+		return true
+	}
+	g.messagesDroppedFull.Add(1)
+	return false
 }
 
 // getShard 根据 connectionID 计算分片索引。

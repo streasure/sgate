@@ -203,11 +203,11 @@ func TestHandleWSData_LoginGateRejectPaths(t *testing.T) {
 	t.Run("限流 429", func(t *testing.T) {
 		env := newWSLoginEnv(t, minimalConfig())
 		// 测试未起 SecurityComponent，直接注入限流器（与 TCP 路径同款）
-		env.gw.rateLimiter = security.NewRateLimiter(1, time.Hour)
-		env.gw.rateLimiter.SetDimensionConfig("ip", security.DimensionConfig{
+		env.gw.res.RateLimiter = security.NewRateLimiter(1, time.Hour)
+		env.gw.res.RateLimiter.SetDimensionConfig("ip", security.DimensionConfig{
 			MaxTokens: 1, BurstTokens: 1, TokenRefresh: time.Hour,
 		})
-		if !env.gw.rateLimiter.Allow("ip", "127.0.0.1") {
+		if !env.gw.res.RateLimiter.Allow("ip", "127.0.0.1") {
 			t.Fatal("setup: first ip allow should pass")
 		}
 

@@ -32,8 +32,8 @@ func (g *Engine) handleUDPDatagram(c gnet.Conn, data []byte) gnet.Action {
 
 	// 安全三件套之一：源 IP 限速（防 DDoS）
 	remoteIP := netutil.AddrHost(remoteAddr)
-	if g.rateLimiter != nil {
-		if !g.rateLimiter.AllowGlobal() || !g.rateLimiter.Allow("ip", remoteIP) {
+	if g.res.RateLimiter != nil {
+		if !g.res.RateLimiter.AllowGlobal() || !g.res.RateLimiter.Allow("ip", remoteIP) {
 			return gnet.None // 静默丢弃
 		}
 	}
@@ -125,7 +125,7 @@ func (g *Engine) handleUDPDatagram(c gnet.Conn, data []byte) gnet.Action {
 			isUDP:         true,
 			udpRemoteAddr: assoc.publicAddr,
 		}
-		if !g.pipelineWorkerPool.Submit(task) {
+		if !g.submitPipelineTask(task) {
 			protoGw.PutClientMessage(task.message)
 			putMsgBuf(task.data)
 			pipelineTaskPool.Put(task)
@@ -134,7 +134,7 @@ func (g *Engine) handleUDPDatagram(c gnet.Conn, data []byte) gnet.Action {
 	}
 
 	// 同步路径：worker pool 未启动（测试直建网关）
-	result := g.pipeline.Process(c, data[4:], message, assoc.connID)
+	result := g.processMessage(c, data[4:], message, assoc.connID)
 	protoGw.PutClientMessage(message)
 	if result.Error != nil {
 		_ = sendUDPFrame(c, assoc.publicAddr, protoGw.NewErrorFrame("error", clientErrorText(result.Error), "", ""))

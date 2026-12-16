@@ -21,7 +21,7 @@ func (failingLogicClient) SendMessage(*protoGw.StreamData) error {
 // 失败必须只计 messagesFailed（stats.failed）。
 func TestPipelineForwardFailureCountsFailedNotDroppedFull(t *testing.T) {
 	gw := newTestEngine(minimalConfig())
-	gw.filterChain = policy.NewFilterChain()
+	gw.res.FC = policy.NewFilterChain()
 
 	connID := gw.connectionManager.AddConnection(&kickMockConn{}, "real-user", false)
 	gw.connectionManager.SetConnectionServerID(connID, "logic:zone:1")
@@ -34,7 +34,7 @@ func TestPipelineForwardFailureCountsFailedNotDroppedFull(t *testing.T) {
 	var failed0, full0 int64 = gw.messagesFailed.Load(), gw.messagesDroppedFull.Load()
 
 	msg := &protoGw.StreamData{Cmd: 1100010, Data: []byte("x"), SeqId: 1}
-	res := gw.pipeline.Process(&kickMockConn{}, msg.Data, msg, connID)
+	res := gw.processMessage(&kickMockConn{}, msg.Data, msg, connID)
 
 	if res.Error == nil {
 		t.Fatal("expected forward error")
@@ -50,7 +50,7 @@ func TestPipelineForwardFailureCountsFailedNotDroppedFull(t *testing.T) {
 // TestPipelineForwardSuccessCountsForwarded 成功路径转发计数。
 func TestPipelineForwardSuccessCountsForwarded(t *testing.T) {
 	gw := newTestEngine(minimalConfig())
-	gw.filterChain = policy.NewFilterChain()
+	gw.res.FC = policy.NewFilterChain()
 
 	connID := gw.connectionManager.AddConnection(&kickMockConn{}, "real-user", false)
 	gw.connectionManager.SetConnectionServerID(connID, "logic:zone:1")
@@ -64,7 +64,7 @@ func TestPipelineForwardSuccessCountsForwarded(t *testing.T) {
 	failed0 := gw.messagesFailed.Load()
 
 	msg := &protoGw.StreamData{Cmd: 1100010, Data: []byte("x"), SeqId: 1}
-	res := gw.pipeline.Process(&kickMockConn{}, msg.Data, msg, connID)
+	res := gw.processMessage(&kickMockConn{}, msg.Data, msg, connID)
 
 	if res.Error != nil || res.ProtoMsg == nil {
 		t.Fatalf("forward failed: %v", res.Error)

@@ -22,10 +22,6 @@ type TrafficComponent struct {
 	degradationCfg config.DegradationConfig
 	wasmCfg        config.WasmRuntimeConfig
 
-	CanaryFilter  *traffic.CanaryFilter
-	TrafficMirror *traffic.TrafficMirror
-	Degradation   *traffic.DegradationManager
-
 	res *Resources
 }
 
@@ -49,20 +45,20 @@ func (c *TrafficComponent) Init() error {
 
 	// 灰度过滤器。
 	if c.canaryCfg.Enabled {
-		c.CanaryFilter = traffic.NewCanaryFilter(c.canaryCfg)
-		c.res.FC.AddFilter(c.CanaryFilter)
+		c.res.CanaryFilter = traffic.NewCanaryFilter(c.canaryCfg)
+		c.res.FC.AddFilter(c.res.CanaryFilter)
 	}
 
 	// 流量镜像。
 	if c.mirrorCfg.Enabled {
-		c.TrafficMirror = traffic.NewTrafficMirror(c.mirrorCfg)
-		c.res.FC.AddFilter(&traffic.MirrorFilter{TM: c.TrafficMirror})
+		c.res.TrafficMirror = traffic.NewTrafficMirror(c.mirrorCfg)
+		c.res.FC.AddFilter(&traffic.MirrorFilter{TM: c.res.TrafficMirror})
 	}
 
 	// 降级管理器。
 	if c.degradationCfg.Enabled {
-		c.Degradation = traffic.NewDegradationManager(c.degradationCfg.Rules)
-		c.res.FC.AddFilter(c.Degradation)
+		c.res.Degradation = traffic.NewDegradationManager(c.degradationCfg.Rules)
+		c.res.FC.AddFilter(c.res.Degradation)
 	}
 
 	// WASM 模块加载：启动时从文件读入并实例化，供 filterChain 的 wasm-filter 调用。
@@ -73,10 +69,6 @@ func (c *TrafficComponent) Init() error {
 		}
 	}
 
-	// 发布到注入的资源容器（Gateway Order 最后读取）。
-	c.res.CanaryFilter = c.CanaryFilter
-	c.res.TrafficMirror = c.TrafficMirror
-	c.res.Degradation = c.Degradation
 	return nil
 }
 
@@ -112,8 +104,8 @@ func (c *TrafficComponent) Start() error {
 
 func (c *TrafficComponent) Destroy() {
 	tlog.Info(c.ctx, "traffic component destroying")
-	if c.TrafficMirror != nil {
-		c.TrafficMirror.Stop()
+	if c.res.TrafficMirror != nil {
+		c.res.TrafficMirror.Stop()
 	}
 	if c.wasmCfg.Enabled {
 		if rt := traffic.GetWasmRuntime(); rt != nil {
