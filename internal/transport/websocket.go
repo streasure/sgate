@@ -23,8 +23,8 @@ func (p *websocketProtocol) Start(handler gnet.EventHandler, transport config.Tr
 	options := []gnet.Option{
 		gnet.WithMulticore(true),
 		gnet.WithReusePort(true),
-		gnet.WithReadBufferCap(262144),
-		gnet.WithWriteBufferCap(262144),
+		gnet.WithReadBufferCap(64 * 1024),
+		gnet.WithWriteBufferCap(64 * 1024),
 		gnet.WithSocketRecvBuffer(4 * 1024 * 1024),
 		gnet.WithSocketSendBuffer(4 * 1024 * 1024),
 		gnet.WithTicker(true), // OnTick 必需：msgRate 采样与 /stats 速率依赖此
