@@ -11,7 +11,7 @@ import (
 // 实际的数据 buffer 下沉到 Connection 对象（per-Connection coalescing），
 // 这里只跟踪哪些连接有未 flush 的数据，避免全量遍历连接池。
 //
-// addMulti: 调 conn.AppendCoalesced（per-Connection 锁，几乎无竞争）
+// addMulti: 调 conn.queueCoalesced（per-Connection 锁）
 //   - 将 connID 加入 dirty-set（coalescer 级锁，仅 map+slice 操作）
 //
 // flush:    swap 出 dirty-set → 逐个调 conn.FlushCoalesced（IO 时完全无锁）
@@ -32,9 +32,10 @@ var coalescerBufPool = sync.Pool{
 }
 
 const (
-	coalesceFlushCount    = 50000                // 累积 5 万条消息后 flush
-	coalesceFlushInterval = 5 * time.Millisecond // 5ms 超时 flush，限制推送延迟
-	coalescerMaxBufCap    = 1 << 20              // 1MB：归还到池的 buffer 容量上限
+	coalesceFlushCount    = 50000                 // 累积 5 万条消息后 flush
+	coalesceFlushInterval = 5 * time.Millisecond  // 5ms 超时 flush，限制推送延迟
+	coalesceFlushBytes    = maxCoalescedBytes / 2 // 达半缓冲上限时排队立即刷新
+	coalescerMaxBufCap    = 1 << 20               // 1MB：归还到池的 buffer 容量上限
 )
 
 func newWriteCoalescer() *writeCoalescer {
@@ -46,13 +47,13 @@ func newWriteCoalescer() *writeCoalescer {
 }
 
 // addMulti 将一条消息追加到连接的 coalescing buffer，并将连接标记为 dirty。
-// 返回 false = 背压丢弃（缓冲硬顶，AppendCoalesced 内已计数），不标脏。
-func (wc *writeCoalescer) addMulti(connID string, payload []byte, conn *Connection) bool {
-	if !conn.AppendCoalesced(payload) {
-		return false
+// 返回是否接纳以及是否需要提前唤醒写协程。
+func (wc *writeCoalescer) addMulti(connID string, payload []byte, conn *Connection) (bool, bool) {
+	added, wake := conn.queueCoalesced(payload)
+	if added {
+		wc.markDirty(connID)
 	}
-	wc.markDirty(connID)
-	return true
+	return added, wake
 }
 
 // markDirty 将连接标记为有未 flush 数据（幂等，dedup 走 dirtySet）。
@@ -92,8 +93,6 @@ func (wc *writeCoalescer) flush(cm *ConnectionManager) int64 {
 		}
 		pushed += conn.FlushCoalesced()
 		if conn.hasCoalesced() {
-			// 背压延迟：flush 因在途写超限被拒、数据仍在缓冲 → 重新标脏，
-			// 下轮重试（否则"只剩这批延迟数据"的连接会滞留到下条推送才唤醒）。
 			wc.markDirty(connID)
 		}
 	}
@@ -103,11 +102,12 @@ func (wc *writeCoalescer) flush(cm *ConnectionManager) int64 {
 // ShardedWriteCoalescer 将 dirty-set 按连接 ID 分片，
 // 每个分片独立加锁，减少高频 addMulti 下的锁竞争。
 type ShardedWriteCoalescer struct {
-	shards []*writeCoalescer
-	shardN uint32
-	cm     *ConnectionManager
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	shards  []*writeCoalescer
+	shardN  uint32
+	cm      *ConnectionManager
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
+	flushCh chan string
 }
 
 // NewShardedWriteCoalescer 创建分片写合并器并启动后台 flush 循环。
@@ -116,10 +116,11 @@ func NewShardedWriteCoalescer(cm *ConnectionManager, shardCount int) *ShardedWri
 		shardCount = 16
 	}
 	sw := &ShardedWriteCoalescer{
-		shards: make([]*writeCoalescer, shardCount),
-		shardN: uint32(shardCount),
-		cm:     cm,
-		stopCh: make(chan struct{}),
+		shards:  make([]*writeCoalescer, shardCount),
+		shardN:  uint32(shardCount),
+		cm:      cm,
+		stopCh:  make(chan struct{}),
+		flushCh: make(chan string, shardCount*64),
 	}
 	for i := range shardCount {
 		sw.shards[i] = newWriteCoalescer()
@@ -150,7 +151,15 @@ func (sw *ShardedWriteCoalescer) getShard(connID string) *writeCoalescer {
 
 // AddMulti 将消息追加到连接的 coalescing buffer，并将连接标记为 dirty。
 func (sw *ShardedWriteCoalescer) AddMulti(connID string, payload []byte, conn *Connection) bool {
-	return sw.getShard(connID).addMulti(connID, payload, conn)
+	added, wake := sw.getShard(connID).addMulti(connID, payload, conn)
+	if wake {
+		select {
+		case sw.flushCh <- connID:
+		default:
+			// 通道满时由定时扫描处理，连接已经标脏。
+		}
+	}
+	return added
 }
 
 // flushLoop 定时刷新所有分片的 dirty-set。
@@ -159,6 +168,10 @@ func (sw *ShardedWriteCoalescer) flushLoop() {
 	defer ticker.Stop()
 	for {
 		select {
+		case connID := <-sw.flushCh:
+			if conn := sw.cm.GetConnection(connID); conn != nil {
+				conn.flushCoalesced(true)
+			}
 		case <-sw.stopCh:
 			for _, s := range sw.shards {
 				s.flush(sw.cm)

@@ -85,6 +85,68 @@ func TestAppendCoalescedHardCap(t *testing.T) {
 	}
 }
 
+type batchCaptureConn struct {
+	mockConn
+	writes [][]byte
+}
+
+func (c *batchCaptureConn) AsyncWrite(data []byte, cb gnet.AsyncCallback) error {
+	c.writes = append(c.writes, append([]byte(nil), data...))
+	return cb(c, nil)
+}
+
+func TestCoalescerFlushesBeforeBufferWouldOverflow(t *testing.T) {
+	saveWriteState(t)
+	gc := &batchCaptureConn{}
+	conn := newConnection("bp-coalesce-capacity", gc, "u", "1.2.3.4:1", false)
+	coalescer := &ShardedWriteCoalescer{
+		shards: []*writeCoalescer{newWriteCoalescer()}, shardN: 1, flushCh: make(chan string, 1),
+	}
+
+	maxPayload := maxCoalescedBytes - 4
+	if !conn.AppendCoalesced(make([]byte, maxPayload)) {
+		t.Fatal("first large payload should fit in an empty buffer")
+	}
+	if !coalescer.AddMulti(conn.ID(), []byte("next"), conn) {
+		t.Fatal("new payload should be accepted into the next batch")
+	}
+	if len(gc.writes) != 0 || BackpressureDrops() != 0 || len(coalescer.flushCh) != 1 {
+		t.Fatal("rollover must wake the worker without submitting or dropping a write")
+	}
+	conn.pendingWriteBytes.Store(maxConnPendingWrite)
+	if got := conn.flushCoalesced(true); got != 0 || !conn.hasCoalesced() {
+		t.Fatal("backpressure must retain the sealed batch")
+	}
+	if coalescer.AddMulti(conn.ID(), make([]byte, maxPayload), conn) || BackpressureDrops() != 1 {
+		t.Fatal("a third batch must be rejected and counted once")
+	}
+	conn.pendingWriteBytes.Store(0)
+	if got := conn.flushCoalesced(true); got != 1 || len(gc.writes) != 1 || len(gc.writes[0]) != maxCoalescedBytes {
+		t.Fatal("early flush must submit the sealed batch first")
+	}
+	if got := conn.FlushCoalesced(); got != 1 || len(gc.writes) != 2 || string(gc.writes[1][4:]) != "next" {
+		t.Fatal("normal flush must submit the next batch in order")
+	}
+}
+
+func TestCoalescerFlushesAtThreshold(t *testing.T) {
+	saveWriteState(t)
+	conn := newConnection("bp-coalesce-threshold", &cbCapturingConn{}, "u", "1.2.3.4:1", false)
+	coalescer := &ShardedWriteCoalescer{
+		shards: []*writeCoalescer{newWriteCoalescer()}, shardN: 1, flushCh: make(chan string, 1),
+	}
+
+	if !coalescer.AddMulti(conn.ID(), make([]byte, coalesceFlushBytes-4), conn) {
+		t.Fatal("threshold payload should be accepted")
+	}
+	if len(coalescer.flushCh) != 1 || conn.flushCoalesced(true) != 1 {
+		t.Fatal("threshold must wake the worker and make the batch eligible for early flush")
+	}
+	if got := conn.pendingWriteBytes.Load(); got != coalesceFlushBytes {
+		t.Fatalf("pending write bytes=%d, want %d", got, coalesceFlushBytes)
+	}
+}
+
 // TestFlushCoalescedDeferredOnPendingLimit 每连接在途写超限 → flush 延迟：
 // 返回 0、缓冲原样保留、全局预算不占；解除限制后重试成功。
 func TestFlushCoalescedDeferredOnPendingLimit(t *testing.T) {
@@ -258,7 +320,7 @@ func TestCoalescerRedirtyAfterDeferredFlush(t *testing.T) {
 
 	// 在途写顶满每连接上限 → flush 延迟
 	conn.pendingWriteBytes.Store(maxConnPendingWrite)
-	if !wc.addMulti(id, []byte("payload"), conn) {
+	if added, _ := wc.addMulti(id, []byte("payload"), conn); !added {
 		t.Fatal("addMulti should succeed (buffer empty)")
 	}
 	if got := wc.flush(cm); got != 0 {

@@ -56,9 +56,10 @@ type Connection struct {
 
 	// 连接级写合并：每连接独立 buffer，addMulti 只需 per-Connection 锁（几乎无竞争）
 	coalescedMu     sync.Mutex
-	coalescedData   []byte  // [4-byte len][payload] 累积格式
-	coalescedBufPtr *[]byte // 指向 coalescerBufPool 的 buffer，用于归还
-	coalescedCount  int     // 累积消息数
+	coalescedReady  coalescedBatch // 放不下下一帧时封存的旧批次，由后台优先提交
+	coalescedData   []byte         // [4-byte len][payload] 累积格式
+	coalescedBufPtr *[]byte        // 指向 coalescerBufPool 的 buffer，用于归还
+	coalescedCount  int            // 累积消息数
 
 	// 下行写背压：已入队 gnet 异步写、尚未完成回调的本连接字节数
 	//（reserveWrite/writeDone 维护，与全局 pendingWriteTotal 成对）。
@@ -288,10 +289,10 @@ func AsyncWriteCallback(_ gnet.Conn, err error) error {
 //   - 全局在途写超过 maxGlobalPendingWrite（安全阀）时，只约束已超过公平
 //     份额 pendingValveShare（= 全局上限/活跃连接数，flushLoop 每轮发布）
 //     的连接——慢连接囤积被切，份额以下的健康连接不被饿死；
-//   - 合批缓冲 ≤ maxCoalescedBytes：延迟后仍满才丢新消息（计数）。
+//   - 每连接最多缓存一个封存批次和一个正在合并的批次，满了才丢新消息（计数）。
+//     每批通常不超过 maxCoalescedBytes，单条大帧可独占一批。
 //
-// 总量上界 ≈ maxGlobalPendingWrite + 活跃连接数 × maxCoalescedBytes，
-// 即"12K 无读连接"场景内存封顶约 4GB，不再打爆系统提交量。
+// 上述预算只覆盖 sgate 的合批和异步提交，不包含 gnet 自己的出站缓冲和内核缓冲。
 //
 // 硬顶取 256KB 的实机标定（2026-11-18，batch-off 100 连接实测）：64KB 时
 // 硬顶先于在途预算成为瓶颈——flush 实际节奏 ~10ms/分片，停摆 100ms 即攒
@@ -510,10 +511,41 @@ func (c *Connection) Close() error {
 func (c *Connection) AppendCoalesced(payload []byte) bool {
 	c.coalescedMu.Lock()
 	defer c.coalescedMu.Unlock()
-	if len(c.coalescedData) > 0 && len(c.coalescedData)+4+len(payload) > maxCoalescedBytes {
+	if c.coalescedWouldOverflow(payload) {
 		backpressureDrops.Add(1)
 		return false
 	}
+	c.appendCoalescedLocked(payload)
+	return true
+}
+
+func (c *Connection) coalescedWouldOverflow(payload []byte) bool {
+	return len(c.coalescedData) > 0 && len(c.coalescedData)+4+len(payload) > maxCoalescedBytes
+}
+
+// queueCoalesced 只负责攒批。封存位已有旧批时不继续堆积，避免慢连接无界增长。
+func (c *Connection) queueCoalesced(payload []byte) (added, wake bool) {
+	// 大于单次可预留预算的帧永远刷不出去，不能占住队首。
+	if len(payload) > maxConnPendingWrite-4 {
+		backpressureDrops.Add(1)
+		return false, false
+	}
+	c.coalescedMu.Lock()
+	defer c.coalescedMu.Unlock()
+	if c.coalescedWouldOverflow(payload) {
+		if c.coalescedReady.count != 0 {
+			backpressureDrops.Add(1)
+			return false, false
+		}
+		c.coalescedReady = c.takeCoalescedLocked()
+		wake = true
+	}
+	before := len(c.coalescedData)
+	c.appendCoalescedLocked(payload)
+	return true, wake || (before < coalesceFlushBytes && len(c.coalescedData) >= coalesceFlushBytes)
+}
+
+func (c *Connection) appendCoalescedLocked(payload []byte) {
 	if c.coalescedBufPtr == nil {
 		bufPtr := coalescerBufPool.Get().(*[]byte)
 		c.coalescedBufPtr = bufPtr
@@ -524,41 +556,62 @@ func (c *Connection) AppendCoalesced(payload []byte) bool {
 	c.coalescedData = append(c.coalescedData, lenBuf[:]...)
 	c.coalescedData = append(c.coalescedData, payload...)
 	c.coalescedCount++
-	return true
 }
 
 // hasCoalesced 是否仍有未 flush 的攒积数据（flush 延迟后的重试判据）。
 func (c *Connection) hasCoalesced() bool {
 	c.coalescedMu.Lock()
 	defer c.coalescedMu.Unlock()
-	return c.coalescedCount > 0
+	return c.coalescedReady.count != 0 || c.coalescedCount != 0
 }
 
-// FlushCoalesced 将累积的数据通过 AsyncWrite 发送，然后重置 buffer。
-// 返回成功推送的消息数。IO 在锁外执行，不阻塞 AppendCoalesced。
-// 通过 Framer.WrapCoalesced 转换为线上格式：TCP 零拷贝原样发送，WS 重封为帧序列。
-// 预算判定在换出缓冲之前：在途写超限 → 返回 0 且缓冲原样保留（只延迟不丢），
-// 由 coalescer 重新标脏、下轮 flush 重试。
-func (c *Connection) FlushCoalesced() int64 {
-	c.coalescedMu.Lock()
-	if c.coalescedCount == 0 {
-		c.coalescedMu.Unlock()
-		return 0
-	}
-	n := int64(len(c.coalescedData))
-	// 在途写预算预留（每连接上限 / 全局安全阀份额）：失败 = 延迟本轮。
-	// 在锁内完成"读尺寸 + 预留"，避免换出后预留失败导致缓冲数据丢失。
-	if !c.reserveWrite(n) {
-		c.coalescedMu.Unlock()
-		return 0
-	}
-	data := c.coalescedData
-	bufPtr := c.coalescedBufPtr
-	count := c.coalescedCount
+type coalescedBatch struct {
+	data   []byte
+	bufPtr *[]byte
+	count  int
+}
+
+func (c *Connection) takeCoalescedLocked() coalescedBatch {
+	batch := coalescedBatch{c.coalescedData, c.coalescedBufPtr, c.coalescedCount}
 	c.coalescedData = nil
 	c.coalescedBufPtr = nil
 	c.coalescedCount = 0
+	return batch
+}
+
+// FlushCoalesced 由合并器的单个写协程调用。预算不足时保留批次，后续重试。
+func (c *Connection) FlushCoalesced() int64 {
+	return c.flushCoalesced(false)
+}
+
+func (c *Connection) flushCoalesced(early bool) int64 {
+	c.coalescedMu.Lock()
+	var batches [2]coalescedBatch
+	if ready := c.coalescedReady; ready.count != 0 {
+		if !c.reserveWrite(int64(len(ready.data))) {
+			c.coalescedMu.Unlock()
+			return 0
+		}
+		batches[0] = ready
+		c.coalescedReady = coalescedBatch{}
+	}
+	if c.coalescedCount != 0 && (!early || len(c.coalescedData) >= coalesceFlushBytes) &&
+		c.reserveWrite(int64(len(c.coalescedData))) {
+		batches[1] = c.takeCoalescedLocked()
+	}
 	c.coalescedMu.Unlock()
+	var pushed int64
+	for _, batch := range batches {
+		if batch.count != 0 {
+			pushed += c.submitCoalesced(batch)
+		}
+	}
+	return pushed
+}
+
+func (c *Connection) submitCoalesced(batch coalescedBatch) int64 {
+	data, bufPtr := batch.data, batch.bufPtr
+	n := int64(len(data))
 
 	// 内联封帧转换：TCP 零拷贝 / WS reframe
 	if c.isWebSocket {
@@ -599,7 +652,7 @@ func (c *Connection) FlushCoalesced() int64 {
 		putBack()
 		return 0
 	}
-	return int64(count)
+	return int64(batch.count)
 }
 
 // reframeCoalescedAsWSFrames 将 coalescer 缓冲中的 [len][payload]* 序列转换为
